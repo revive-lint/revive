@@ -36,6 +36,7 @@ warning-code = 1
 [rule.early-return]
 [rule.empty-block]
 [rule.empty-lines]
+[rule.empty-switch-cases]
 [rule.enforce-map-style]
     arguments = ["literal"]
 [rule.enforce-repeated-arg-type-style]

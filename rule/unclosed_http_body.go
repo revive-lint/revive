@@ -648,6 +648,7 @@ func (w *lintUnclosedHTTPBody) sameValuePath(stack []ast.Node) []ast.Node {
 	for {
 		switch parent := parentOf(path).(type) {
 		case *ast.ParenExpr, *ast.StarExpr:
+			// always the same value, keep climbing
 		case *ast.CallExpr:
 			if fun, ok := w.info.Types[parent.Fun]; !ok || !fun.IsType() {
 				return path

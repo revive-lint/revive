@@ -487,6 +487,7 @@ func checkJSONTag(checkCtx *checkContext, tag *structtag.Tag, _ *ast.Field) (str
 	for _, opt := range tag.Options {
 		switch opt {
 		case "omitempty", "string":
+			// valid options, nothing to check
 		case "":
 			// special case for JSON key "-"
 			if tag.Name != "-" {
