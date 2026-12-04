@@ -19,10 +19,10 @@ func TestAddConstantWithArguments(t *testing.T) {
 	testRule(t, "add_constant", &rule.AddConstantRule{}, &lint.RuleConfig{
 		Arguments: lint.Arguments{map[string]any{
 			"maxLitCount": "2",
-			"allowStrs":   "\"\"",
+			"allowStrs":   `""`,
 			"allowInts":   "0,1,2",
 			"allowFloats": "0.0,1.0",
-			"ignoreFuncs": "os\\.(CreateFile|WriteFile|Chmod|FindProcess),\\.Println,ignoredFunc,\\.Info",
+			"ignoreFuncs": `os\.(CreateFile|WriteFile|Chmod|FindProcess),\.Println,ignoredFunc,\.Info`,
 		}},
 	})
 	testRule(t, "add_constant", &rule.AddConstantRule{}, &lint.RuleConfig{
