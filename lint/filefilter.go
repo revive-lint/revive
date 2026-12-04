@@ -52,7 +52,7 @@ func (ff *FileFilter) MatchFileName(name string) bool {
 	if ff.matchesNothing {
 		return false
 	}
-	name = strings.ReplaceAll(name, "\\", "/")
+	name = strings.ReplaceAll(name, `\`, "/")
 	return ff.rx.MatchString(name)
 }
 
@@ -62,7 +62,7 @@ func (ff *FileFilter) prepareRegexp() error {
 	var err error
 	src := ff.raw
 	if src == "TEST" {
-		src = "~_test\\.go"
+		src = `~_test\.go`
 	}
 	if strings.HasPrefix(src, "~") {
 		ff.rx, err = regexp.Compile(src[1:])
@@ -71,7 +71,7 @@ func (ff *FileFilter) prepareRegexp() error {
 		}
 		return nil
 	}
-	src = strings.ReplaceAll(src, "\\", "/")
+	src = strings.ReplaceAll(src, `\`, "/")
 	/* globs */
 	if strings.Contains(src, "*") {
 		if fileFilterInvalidGlobRegexp.MatchString(src) {

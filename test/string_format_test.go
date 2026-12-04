@@ -18,7 +18,7 @@ func TestStringFormat(t *testing.T) {
 
 			[]any{
 				"stringFormatMethod2[2].d",
-				"/[^\\.]$/",
+				`/[^\.]$/`,
 			}, // Must not end with a period
 			[]any{
 				"s.Method3[2]",
