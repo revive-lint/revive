@@ -2149,6 +2149,8 @@ _Revive version_: [v1.3.3](https://github.com/revive-lint/revive/releases/tag/v1
 
 _Description_: This rule warns on redundant import aliases. This happens when the alias used on the import statement matches the imported package name.
 
+The rule uses the package name resolved by type checking, because the name of an imported package does not always match the last element of its import path (`math/rand/v2` holds package `rand`). For packages that type checking could not resolve, it falls back to the last element of the import path.
+
 _Configuration_: N/A
 
 ## redundant-test-main-exit
