@@ -2510,7 +2510,9 @@ _Revive version_: [v1.0.0](https://github.com/revive-lint/revive/releases/tag/v1
 
 _Description_: This rule warns when errors returned by a function are not explicitly handled on the caller side.
 
-_Configuration_: function names regexp patterns to ignore
+_Configuration_: function names regexp patterns to ignore.
+A call is ignored only when a pattern matches its entire name (for example `fmt.Println` or `strings.Builder.WriteString`),
+so add `.*` to match every name that starts with a given prefix.
 
 Configuration example:
 
@@ -2518,10 +2520,10 @@ Configuration example:
 [rule.unhandled-error]
 arguments = [
   '^os\.(CreateTemp|WriteFile|Chmod)$',
-  '^fmt\.Print',
+  '^fmt\.Print.*$',
   'myFunction',
-  '^net\.',
-  '^(bytes\.Buffer|string\.Writer)\.Write(Byte|Rune|String)?$',
+  '^net\..*$',
+  '^(bytes\.Buffer|strings\.Builder)\.Write(Byte|Rune|String)?$',
 ]
 ```
 
