@@ -1,6 +1,8 @@
 package lint_test
 
 import (
+	"fmt"
+	"go/ast"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,4 +96,68 @@ func TestLint_skipsGeneratedFiles(t *testing.T) {
 			t.Errorf("expected exactly 1 failure, got %d: %+v", len(got), got)
 		}
 	})
+}
+
+type pkgCheckRule struct{}
+
+func (*pkgCheckRule) Name() string { return "pkg-check" }
+
+func (*pkgCheckRule) Apply(file *lint.File, _ lint.Arguments) []lint.Failure {
+	err := file.Pkg.TypeCheck()
+	pkgName := ""
+	if typesPkg := file.Pkg.TypesPkg(); typesPkg != nil {
+		pkgName = typesPkg.Name()
+	}
+
+	retType := ""
+	for _, decl := range file.AST.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "New" || fn.Type.Results == nil {
+			continue
+		}
+		if typ := file.Pkg.TypeOf(fn.Type.Results.List[0].Type); typ != nil {
+			retType = typ.String()
+		}
+	}
+
+	return []lint.Failure{{
+		Confidence: 1,
+		Failure:    fmt.Sprintf("%s|pkg=%s|files=%d|err=%v|ret=%s", file.Name, pkgName, len(file.Pkg.Files()), err != nil, retType),
+	}}
+}
+
+func TestLint_splitsFilesByPackageName(t *testing.T) {
+	files := map[string]string{
+		"pub.go":               "package pub\n\ntype impl[T any] struct{ val T }\n\nfunc New[T any](v T) *impl[T] { return &impl[T]{val: v} }\n",
+		"pub_internal_test.go": "package pub\n\nimport \"testing\"\n\nfunc TestInternal(_ *testing.T) { _ = New[int](1) }\n",
+		"pub_external_test.go": "package pub_test\n\nimport \"testing\"\n\nfunc TestExternal(_ *testing.T) {}\n",
+	}
+	filenames := []string{"pub.go", "pub_internal_test.go", "pub_external_test.go"}
+	want := map[string]string{
+		"pub.go":               "pub.go|pkg=pub|files=2|err=false|ret=*pub.impl[T]",
+		"pub_internal_test.go": "pub_internal_test.go|pkg=pub|files=2|err=false|ret=",
+		"pub_external_test.go": "pub_external_test.go|pkg=pub_test|files=1|err=false|ret=",
+	}
+
+	for run := range 20 {
+		l := lint.New(func(path string) ([]byte, error) {
+			return []byte(files[path]), nil
+		}, 0)
+
+		failures, err := l.Lint([][]string{filenames}, []lint.Rule{&pkgCheckRule{}}, lint.Config{})
+		if err != nil {
+			t.Fatalf("run %d: unexpected lint error: %v", run, err)
+		}
+
+		got := map[string]string{}
+		for f := range failures {
+			name, _, _ := strings.Cut(f.Failure, "|")
+			got[name] = f.Failure
+		}
+		for name, wantMsg := range want {
+			if got[name] != wantMsg {
+				t.Fatalf("run %d: file %s got %q, want %q", run, name, got[name], wantMsg)
+			}
+		}
+	}
 }
