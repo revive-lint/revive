@@ -148,8 +148,7 @@ func (w *lintUnhandledErrors) isIgnoredFunc(funcName string) bool {
 }
 
 func (*lintUnhandledErrors) implementsError(t types.Type) bool {
-	errorInterface := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
-	return types.Implements(t, errorInterface)
+	return types.AssignableTo(t, types.Universe.Lookup("error").Type())
 }
 
 func (w *lintUnhandledErrors) returnsAnError(tt *types.Tuple) bool {
