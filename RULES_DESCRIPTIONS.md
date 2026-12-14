@@ -1420,10 +1420,7 @@ arguments = ["crypto/md5", "crypto/sha1", "crypto/**/pkix"]
 ```toml
 [rule.imports-blocklist]
 # Mix global bans with a path-scoped ban (pkg/ must not import cmd/)
-arguments = [
-  "crypto/md5",
-  { paths = ["**/pkg/**"], packages = ["**/cmd/**"] },
-]
+arguments = ["crypto/md5", { paths = ["**/pkg/**"], packages = ["**/cmd/**"] }]
 ```
 
 ## increment-decrement
