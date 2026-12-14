@@ -66,7 +66,7 @@ These run revive as a subprocess, so they cover what unit tests cannot: exit cod
 - The test binary re-executes *itself* as revive: with `REVIVE_E2E_RUN_REVIVE=1` set it calls `RunRevive()` instead of running tests.
 - Fixtures live in `cli/testdata/` (`clean.go` has no failures, `bad.go` has two) and the subprocess runs in that directory.
   `HOME`, `USERPROFILE` and `XDG_CONFIG_HOME` point at temp dirs, so a local `revive.toml` cannot change the result, and a
-  case can write its own config there with the `homeConfig` and `xdgConfig` fields to cover default config discovery.
+  case can write its own config there with the `homeConfig`, `xdgConfig` and `cwdConfig` fields to cover default config discovery.
 - To cover another flag, exit code, or config error, add a case to the table in `TestRevive` instead of a new test function.
 
 Logging during local runs: set `REVIVE_LOG_LEVEL` (`debug|info|warn|error`) — logs go to stderr. See [DEVELOPING.md](DEVELOPING.md#logging).
