@@ -7,6 +7,8 @@ import (
 	"go/token"
 	"go/types"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 
 	goversion "github.com/hashicorp/go-version"
@@ -141,22 +143,21 @@ func (p *Package) TypeCheck() error {
 		Scopes:     map[ast.Node]*types.Scope{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
 	}
-	var anyFile *File
-	var astFiles []*ast.File
-	for _, f := range p.files {
-		anyFile = f
-		astFiles = append(astFiles, f.AST)
-	}
-
-	if anyFile == nil {
-		// this is unlikely to happen, but technically guarantees anyFile to not be nil
+	filenames := slices.Sorted(maps.Keys(p.files))
+	if len(filenames) == 0 {
 		return errors.New("no ast.File found")
 	}
 
+	astFiles := make([]*ast.File, len(filenames))
+	for i, name := range filenames {
+		astFiles[i] = p.files[name].AST
+	}
+
+	pkgName := astFiles[0].Name.Name
 	done := timing.Track(p.logger, "type-check")
-	typesPkg, err := config.Check(anyFile.AST.Name.Name, p.fset, astFiles, info)
+	typesPkg, err := config.Check(pkgName, p.fset, astFiles, info)
 	if timing.Enabled(p.logger) {
-		logTiming = func() { done("package", anyFile.AST.Name.Name, "files", len(astFiles), "error", err) }
+		logTiming = func() { done("package", pkgName, "files", len(astFiles), "error", err) }
 	}
 
 	// Remember the typechecking info, even if config.Check failed,

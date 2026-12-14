@@ -158,19 +158,21 @@ func (l *Linter) lintPackage(filenames []string, gover *goversion.Version, ruleS
 		return nil
 	}
 
-	pkg := &Package{
-		fset:      token.NewFileSet(),
-		files:     map[string]*File{},
-		goVersion: gover,
-		logger:    l.logger,
-	}
+	fset := token.NewFileSet()
+	parsePkg := &Package{fset: fset}
+	pkgsByName := map[string]*Package{}
+	pkgs := []*Package{}
 
 	// Timing attributes are boxed into interfaces, which allocates: build them only when they are logged.
 	timed := timing.Enabled(l.logger)
 	donePackage := timing.Track(l.logger, "package-lint")
 	defer func() {
 		if timed {
-			donePackage("dir", filepath.Dir(filenames[0]), "files", len(pkg.files))
+			fileCount := 0
+			for _, pkg := range pkgs {
+				fileCount += len(pkg.files)
+			}
+			donePackage("dir", filepath.Dir(filenames[0]), "files", fileCount)
 		}
 	}()
 
@@ -187,12 +189,25 @@ func (l *Linter) lintPackage(filenames []string, gover *goversion.Version, ruleS
 			continue
 		}
 
-		file, err := NewFile(filename, content, pkg)
+		file, err := NewFile(filename, content, parsePkg)
 		if err != nil {
 			invalid++
 			addInvalidFileFailure(filename, err.Error(), failures)
 			continue
 		}
+		pkgName := file.AST.Name.Name
+		pkg, ok := pkgsByName[pkgName]
+		if !ok {
+			pkg = &Package{
+				fset:      fset,
+				files:     map[string]*File{},
+				goVersion: gover,
+				logger:    l.logger,
+			}
+			pkgsByName[pkgName] = pkg
+			pkgs = append(pkgs, pkg)
+		}
+		file.Pkg = pkg
 		file.logger = l.logger
 		pkg.files[filename] = file
 	}
@@ -200,11 +215,13 @@ func (l *Linter) lintPackage(filenames []string, gover *goversion.Version, ruleS
 		doneReadParse("files", len(filenames), "generated", generated, "invalid", invalid)
 	}
 
-	if len(pkg.files) == 0 {
-		return nil
+	for _, pkg := range pkgs {
+		if err := pkg.lint(ruleSet, config, failures); err != nil {
+			return err
+		}
 	}
 
-	return pkg.lint(ruleSet, config, failures)
+	return nil
 }
 
 // detectGoMod looks for the go.mod file in dir and its parent directories.
