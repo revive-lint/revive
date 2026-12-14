@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/token"
+	"strings"
 
 	"github.com/mgechev/revive/lint"
 )
@@ -31,29 +32,9 @@ func (r *FileLengthLimitRule) Apply(file *lint.File, _ lint.Arguments) []lint.Fa
 		return nil
 	}
 
-	all := 0
-	excluded := map[int]struct{}{} // physical lines that are not counted
-	if r.skipComments {
-		for _, cg := range file.AST.Comments {
-			for _, comment := range cg.List {
-				start := file.ToPosition(comment.Pos()).Line
-				end := file.ToPosition(comment.End()).Line
-				for line := start; line <= end; line++ {
-					excluded[line] = struct{}{}
-				}
-			}
-		}
-	}
-	for line := range bytes.Lines(file.Content()) {
-		all++
-		if r.skipBlankLines && len(bytes.TrimSpace(line)) == 0 {
-			excluded[all] = struct{}{}
-		}
-	}
+	counts := r.countLines(file)
 
-	lines := all - len(excluded)
-
-	if lines <= r.max {
+	if counts.counted <= r.max {
 		return nil
 	}
 
@@ -64,11 +45,71 @@ func (r *FileLengthLimitRule) Apply(file *lint.File, _ lint.Arguments) []lint.Fa
 			Position: lint.FailurePosition{
 				Start: token.Position{
 					Filename: file.Name,
-					Line:     all,
+					Line:     counts.total,
 				},
 			},
-			Failure: fmt.Sprintf("file length is %d lines, which exceeds the limit of %d", lines, r.max),
+			Failure: fmt.Sprintf("file length is %d lines, which exceeds the limit of %d", counts.counted, r.max),
 		},
+	}
+}
+
+type fileLineCounts struct {
+	total   int
+	counted int
+}
+
+func (r *FileLengthLimitRule) countLines(file *lint.File) fileLineCounts {
+	content := file.Content()
+	if !r.skipComments {
+		all, counted := 0, 0
+		for line := range bytes.Lines(content) {
+			all++
+			if !r.skipBlankLines || len(bytes.TrimSpace(line)) > 0 {
+				counted++
+			}
+		}
+		return fileLineCounts{total: all, counted: counted}
+	}
+
+	excluded := map[int]struct{}{}
+	markCommentLines(content, file, excluded)
+
+	all := 0
+	for line := range bytes.Lines(content) {
+		all++
+		if r.skipBlankLines && len(bytes.TrimSpace(line)) == 0 {
+			excluded[all] = struct{}{}
+		}
+	}
+
+	return fileLineCounts{total: all, counted: all - len(excluded)}
+}
+
+// markCommentLines records 1-based physical line numbers covered by comments.
+// Using byte offsets and counting newlines in comment.Text avoids line-directive
+// adjustments (//line, /*line*/) and CRLF end-position drift.
+func markCommentLines(content []byte, file *lint.File, excluded map[int]struct{}) {
+	prevOffset := 0
+	prevLine := 1
+	for _, cg := range file.AST.Comments {
+		for _, comment := range cg.List {
+			offset := file.ToPosition(comment.Pos()).Offset
+			if offset < 0 || offset > len(content) {
+				continue
+			}
+			if offset < prevOffset {
+				prevOffset = 0
+				prevLine = 1
+			}
+			start := prevLine + bytes.Count(content[prevOffset:offset], []byte{'\n'})
+			prevOffset = offset
+			prevLine = start
+
+			end := start + strings.Count(comment.Text, "\n")
+			for line := start; line <= end; line++ {
+				excluded[line] = struct{}{}
+			}
+		}
 	}
 }
 
