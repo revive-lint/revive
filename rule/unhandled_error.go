@@ -23,6 +23,7 @@ var _ lint.ConfigurableRule = (*UnhandledErrorRule)(nil)
 //
 // Configuration implements the [lint.ConfigurableRule] interface.
 func (r *UnhandledErrorRule) Configure(arguments lint.Arguments) error {
+	r.ignoreList = nil
 	for _, arg := range arguments {
 		argStr, ok := arg.(string)
 		if !ok {
@@ -56,7 +57,7 @@ func (r *UnhandledErrorRule) Apply(file *lint.File, _ lint.Arguments) []lint.Fai
 		},
 	}
 
-	file.Pkg.TypeCheck()
+	file.Pkg.TypeCheck() //nolint:errcheck,gosec // G104: Errors unhandled
 	ast.Walk(walker, file.AST)
 
 	return failures
@@ -66,6 +67,8 @@ func (r *UnhandledErrorRule) Apply(file *lint.File, _ lint.Arguments) []lint.Fai
 func (*UnhandledErrorRule) Name() string {
 	return "unhandled-error"
 }
+
+var errorType = types.Universe.Lookup("error").Type()
 
 type lintUnhandledErrors struct {
 	ignoreList []*regexp.Regexp
@@ -87,22 +90,18 @@ func (w *lintUnhandledErrors) Visit(node ast.Node) ast.Visitor {
 			return nil // skip, type info not available
 		}
 
-		switch t := funcType.(type) {
-		case *types.Named:
-			if !w.isTypeError(t) {
-				return nil // func call does not return an error
-			}
-
+		if w.isError(funcType) {
 			w.addFailure(fCall)
-		default:
-			retTypes, ok := funcType.Underlying().(*types.Tuple)
-			if !ok {
-				return nil // skip, unable to retrieve return type of the called function
-			}
+			return nil
+		}
 
-			if w.returnsAnError(retTypes) {
-				w.addFailure(fCall)
-			}
+		retTypes, ok := funcType.Underlying().(*types.Tuple)
+		if !ok {
+			return nil // skip, unable to retrieve return type of the called function
+		}
+
+		if w.returnsAnError(retTypes) {
+			w.addFailure(fCall)
 		}
 	}
 	return w
@@ -150,16 +149,16 @@ func (w *lintUnhandledErrors) isIgnoredFunc(funcName string) bool {
 	return false
 }
 
-func (*lintUnhandledErrors) isTypeError(t *types.Named) bool {
-	const errorTypeName = "_.error"
-
-	return t.Obj().Id() == errorTypeName
+func (*lintUnhandledErrors) isError(t types.Type) bool {
+	if t.Underlying() == types.Typ[types.Invalid] {
+		return false // unresolved type: AssignableTo reports true for it
+	}
+	return types.AssignableTo(t, errorType)
 }
 
 func (w *lintUnhandledErrors) returnsAnError(tt *types.Tuple) bool {
 	for v := range tt.Variables() {
-		nt, ok := v.Type().(*types.Named)
-		if ok && w.isTypeError(nt) {
+		if w.isError(v.Type()) {
 			return true
 		}
 	}
