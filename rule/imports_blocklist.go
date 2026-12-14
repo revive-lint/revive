@@ -37,7 +37,7 @@ func (r *ImportsBlocklistRule) Configure(arguments lint.Arguments) error {
 		case string:
 			entry, err := newImportsBlocklistEntry([]string{v}, nil)
 			if err != nil {
-				return err
+				return fmt.Errorf("invalid argument #%d to the imports-blocklist rule: %w", i, err)
 			}
 			r.entries = append(r.entries, entry)
 		case map[string]any:
@@ -55,9 +55,10 @@ func (r *ImportsBlocklistRule) Configure(arguments lint.Arguments) error {
 
 func parseImportsBlocklistMap(args map[string]any) (importsBlocklistEntry, error) {
 	var (
-		packages []string
-		paths    []string
-		havePkgs bool
+		packages  []string
+		paths     []string
+		havePkgs  bool
+		havePaths bool
 	)
 
 	for k, v := range args {
@@ -70,6 +71,7 @@ func parseImportsBlocklistMap(args map[string]any) (importsBlocklistEntry, error
 			}
 			packages = list
 		case isRuleOption(k, "paths"):
+			havePaths = true
 			list, err := stringListOption(v, "paths")
 			if err != nil {
 				return importsBlocklistEntry{}, err
@@ -81,29 +83,35 @@ func parseImportsBlocklistMap(args map[string]any) (importsBlocklistEntry, error
 	}
 
 	if !havePkgs {
-		return importsBlocklistEntry{}, errors.New("missing required option \"packages\"")
+		return importsBlocklistEntry{}, errors.New(`missing required option "packages"`)
 	}
 	if len(packages) == 0 {
-		return importsBlocklistEntry{}, errors.New("option \"packages\" must not be empty")
+		return importsBlocklistEntry{}, errors.New(`option "packages" must not be empty`)
+	}
+	if havePaths && len(paths) == 0 {
+		return importsBlocklistEntry{}, errors.New(`option "paths" must not be empty`)
 	}
 
 	return newImportsBlocklistEntry(packages, paths)
 }
 
 func stringListOption(v any, name string) ([]string, error) {
-	raw, ok := v.([]any)
-	if !ok {
+	switch raw := v.(type) {
+	case []string:
+		return raw, nil
+	case []any:
+		out := make([]string, 0, len(raw))
+		for _, item := range raw {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid value for option %q: expected string, got %T", name, item)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
 		return nil, fmt.Errorf("invalid value for option %q: expected []string, got %T", name, v)
 	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		s, ok := item.(string)
-		if !ok {
-			return nil, fmt.Errorf("invalid value for option %q: expected string, got %T", name, item)
-		}
-		out = append(out, s)
-	}
-	return out, nil
 }
 
 func newImportsBlocklistEntry(packages, paths []string) (importsBlocklistEntry, error) {
@@ -154,17 +162,27 @@ func (e importsBlocklistEntry) isBlocklisted(importPath string) bool {
 
 // Apply applies the rule to given file.
 func (r *ImportsBlocklistRule) Apply(file *lint.File, _ lint.Arguments) []lint.Failure {
-	var failures []lint.Failure
+	if len(file.AST.Imports) == 0 || len(r.entries) == 0 {
+		return nil
+	}
 
+	applicable := make([]importsBlocklistEntry, 0, len(r.entries))
+	for _, entry := range r.entries {
+		if entry.appliesToFile(file.Name) {
+			applicable = append(applicable, entry)
+		}
+	}
+	if len(applicable) == 0 {
+		return nil
+	}
+
+	var failures []lint.Failure
 	for _, is := range file.AST.Imports {
 		path := is.Path
 		if path == nil {
 			continue
 		}
-		for _, entry := range r.entries {
-			if !entry.appliesToFile(file.Name) {
-				continue
-			}
+		for _, entry := range applicable {
 			if entry.isBlocklisted(path.Value) {
 				failures = append(failures, lint.Failure{
 					Confidence: 1,

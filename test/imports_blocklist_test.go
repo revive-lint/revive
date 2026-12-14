@@ -28,6 +28,18 @@ func TestImportsBlocklistPaths(t *testing.T) {
 	}
 	testRule(t, "imports_blocklist_paths/http/banned", &rule.ImportsBlocklistRule{}, cfg)
 	testRule(t, "imports_blocklist_paths/grpc/allowed", &rule.ImportsBlocklistRule{}, cfg)
+
+	// Overlapping global and path-scoped entries should emit only a single failure per import.
+	overlappingCfg := &lint.RuleConfig{
+		Arguments: lint.Arguments{
+			"crypto/md5",
+			map[string]any{
+				"paths":    []any{"**/http/**"},
+				"packages": []any{"crypto/md5"},
+			},
+		},
+	}
+	testRule(t, "imports_blocklist_paths/http/banned", &rule.ImportsBlocklistRule{}, overlappingCfg)
 }
 
 func BenchmarkImportsBlocklist(b *testing.B) {
