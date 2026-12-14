@@ -25,11 +25,11 @@ func TestLintFileHeader(t *testing.T) {
 	})
 
 	testRule(t, "lint_file_header4", &rule.FileHeaderRule{}, &lint.RuleConfig{
-		Arguments: lint.Arguments{"^\\sfoobar$"},
+		Arguments: lint.Arguments{`^\sfoobar$`},
 	})
 
 	testRule(t, "lint_file_header5", &rule.FileHeaderRule{}, &lint.RuleConfig{
-		Arguments: lint.Arguments{"^\\sfoo.*bar$"},
+		Arguments: lint.Arguments{`^\sfoo.*bar$`},
 	})
 
 	testRule(t, "lint_file_header6", &rule.FileHeaderRule{}, &lint.RuleConfig{
