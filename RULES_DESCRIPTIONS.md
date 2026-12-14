@@ -2509,6 +2509,8 @@ _Revive version_: [v1.0.0](https://github.com/revive-lint/revive/releases/tag/v1
 **_Typed_**
 
 _Description_: This rule warns when errors returned by a function are not explicitly handled on the caller side.
+A returned value is an error if its type is assignable to `error`, including concrete types that implement it,
+whether it is the only result or one of several.
 
 _Configuration_: function names regexp patterns to ignore.
 A call is ignored only when a pattern matches its entire name (for example `fmt.Println` or `strings.Builder.WriteString`),

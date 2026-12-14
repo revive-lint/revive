@@ -68,6 +68,8 @@ func (*UnhandledErrorRule) Name() string {
 	return "unhandled-error"
 }
 
+var errorType = types.Universe.Lookup("error").Type()
+
 type lintUnhandledErrors struct {
 	ignoreList []*regexp.Regexp
 	pkg        *lint.Package
@@ -88,7 +90,7 @@ func (w *lintUnhandledErrors) Visit(node ast.Node) ast.Visitor {
 			return nil // skip, type info not available
 		}
 
-		if w.implementsError(funcType) {
+		if w.isError(funcType) {
 			w.addFailure(fCall)
 			return nil
 		}
@@ -147,13 +149,13 @@ func (w *lintUnhandledErrors) isIgnoredFunc(funcName string) bool {
 	return false
 }
 
-func (*lintUnhandledErrors) implementsError(t types.Type) bool {
-	return types.AssignableTo(t, types.Universe.Lookup("error").Type())
+func (*lintUnhandledErrors) isError(t types.Type) bool {
+	return types.AssignableTo(t, errorType)
 }
 
 func (w *lintUnhandledErrors) returnsAnError(tt *types.Tuple) bool {
 	for v := range tt.Variables() {
-		if w.implementsError(v.Type()) {
+		if w.isError(v.Type()) {
 			return true
 		}
 	}
