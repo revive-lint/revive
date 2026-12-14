@@ -26,21 +26,21 @@ func TestImportAliasNamingRule_Configure(t *testing.T) {
 			name: "valid map arguments",
 			arguments: lint.Arguments{map[string]any{
 				"allowRegex": "^[a-z][a-z0-9]*$",
-				"denyRegex":  "^v\\d+$",
+				"denyRegex":  `^v\d+$`,
 			}},
 		},
 		{
 			name: "valid map lowercased arguments",
 			arguments: lint.Arguments{map[string]any{
 				"allowregex": "^[a-z][a-z0-9]*$",
-				"denyregex":  "^v\\d+$",
+				"denyregex":  `^v\d+$`,
 			}},
 		},
 		{
 			name: "valid map kebab-cased arguments",
 			arguments: lint.Arguments{map[string]any{
 				"allow-regex": "^[a-z][a-z0-9]*$",
-				"deny-regex":  "^v\\d+$",
+				"deny-regex":  `^v\d+$`,
 			}},
 		},
 		{
