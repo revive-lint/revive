@@ -229,7 +229,8 @@ See its [revive documentation page](https://megalinter.io/latest/descriptors/go_
 
 `revive` accepts the following command line parameters:
 
-- `-config [PATH]` - path to the config file in TOML format, defaults to the first `revive.toml` found in the current directory, `$XDG_CONFIG_HOME` (if set) or `$HOME`.
+- `-config [PATH]` - path to the config file in TOML format,
+  defaults to the first `revive.toml` found in the current directory, `$XDG_CONFIG_HOME` (if set) or `$HOME`.
 - `-exclude [PATTERN]` - pattern for files/directories/packages to be excluded for linting.
 You can specify the files you want to exclude for linting either as package name (i.e. `github.com/mgechev/revive`),
 list them as individual files (i.e. `file.go`), directories (i.e. `./foo/...`), or any combination of the three.
