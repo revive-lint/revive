@@ -178,7 +178,7 @@ func initConfig() (options, error) {
 
 	// command line help strings
 	const (
-		configUsage       = "path to the configuration TOML file, defaults to ./revive.toml, $XDG_CONFIG_HOME/revive.toml or $HOME/revive.toml, the first one present (i.e. -config myconf.toml)"
+		configUsage       = "path to the configuration TOML file, defaults to the first of ./revive.toml, $XDG_CONFIG_HOME/revive.toml, $HOME/revive.toml (i.e. -config myconf.toml)"
 		excludeUsage      = "list of globs which specify files to be excluded (i.e. -exclude foo/...)"
 		formatterUsage    = "formatter to be used for the output (i.e. -formatter stylish)"
 		versionUsage      = "get revive version"
@@ -226,6 +226,6 @@ func getVersion(builtBy, date, commit, version string) string {
 }
 
 func fileExist(path string) bool {
-	_, err := os.Stat(path) //nolint:gosec // ignore G703: path is a config location: the current directory, $XDG_CONFIG_HOME or $HOME
-	return err == nil
+	info, err := os.Stat(path) //nolint:gosec // ignore G703: path is a config location: the current directory, $XDG_CONFIG_HOME or $HOME
+	return err == nil && !info.IsDir()
 }
