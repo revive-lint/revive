@@ -87,10 +87,10 @@ func TestStringFormatRule_Configure(t *testing.T) {
 					"core.WriteError[1].Message", "/^([^A-Z]$)/", "must not start with a capital letter",
 				},
 				[]any{
-					"fmt.Errorf[0]", "/^|[^\\.!?]$/", "must not end in punctuation",
+					"fmt.Errorf[0]", `/^|[^\.!?]$/`, "must not end in punctuation",
 				},
 				[]any{
-					"panic", "/^[^\\n]*$/", "must not contain line breaks",
+					"panic", `/^[^\n]*$/`, "must not contain line breaks",
 				},
 			},
 		},
