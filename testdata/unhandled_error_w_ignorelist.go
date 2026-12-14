@@ -87,3 +87,14 @@ func testCase5() {
 	s2.reterr()  // ignore
 	s2.reterr1() // MATCH /Unhandled error in call to function fixtures.unhandledErrorStruct2.reterr1/
 }
+
+type ignorelistConcreteError struct{}
+
+func (*ignorelistConcreteError) Error() string { return "fixture" }
+
+func (unhandledErrorStruct2) reterr2() *ignorelistConcreteError { return nil }
+
+func testConcreteErrorIgnoreList() {
+	s := unhandledErrorStruct2{}
+	s.reterr2() // MATCH /Unhandled error in call to function fixtures.unhandledErrorStruct2.reterr2/
+}

@@ -102,6 +102,7 @@ List of all available rules.
 - [use-any](#use-any)
 - [use-errors-new](#use-errors-new)
 - [use-fmt-print](#use-fmt-print)
+- [use-new](#use-new)
 - [use-slices-concat](#use-slices-concat)
 - [use-slices-sort](#use-slices-sort)
 - [use-waitgroup-go](#use-waitgroup-go)
@@ -2525,8 +2526,12 @@ _Revive version_: [v1.0.0](https://github.com/revive-lint/revive/releases/tag/v1
 **_Typed_**
 
 _Description_: This rule warns when errors returned by a function are not explicitly handled on the caller side.
+A returned value is an error if its type is assignable to `error`, including concrete types that implement it,
+whether it is the only result or one of several.
 
-_Configuration_: function names regexp patterns to ignore
+_Configuration_: function names regexp patterns to ignore.
+A call is ignored only when a pattern matches its entire name (for example `fmt.Println` or `strings.Builder.WriteString`),
+so add `.*` to match every name that starts with a given prefix.
 
 Configuration example:
 
@@ -2534,10 +2539,10 @@ Configuration example:
 [rule.unhandled-error]
 arguments = [
   '^os\.(CreateTemp|WriteFile|Chmod)$',
-  '^fmt\.Print',
+  '^fmt\.Print.*$',
   'myFunction',
-  '^net\.',
-  '^(bytes\.Buffer|string\.Writer)\.Write(Byte|Rune|String)?$',
+  '^net\..*$',
+  '^(bytes\.Buffer|strings\.Builder)\.Write(Byte|Rune|String)?$',
 ]
 ```
 
@@ -2795,6 +2800,41 @@ _Description_: This rule proposes to replace calls to built-in `print` and `prin
 [language bootstrapping and are not guaranteed to stay in the language](https://go.dev/ref/spec#Bootstrapping).
 
 _Configuration_: N/A
+
+## use-new
+
+_Go version_: >= 1.26.
+
+_Revive version_: [v1.18.0](https://github.com/revive-lint/revive/releases/tag/v1.18.0).
+
+_Description_: Since Go 1.26 the `new` built-in function accepts a value: `new(expr)` allocates a variable initialized with `expr`
+and yields its address.
+The rule proposes to replace a variable declared just to take its address, which does the same in a more convoluted way,
+with a call to `new`.
+
+### Examples (use-new)
+
+Before (violation):
+
+```go
+timeout := float64(*seconds)
+configTimeout := &timeout
+
+count := 42
+return &count
+```
+
+After (fixed):
+
+```go
+configTimeout := new(float64(*seconds))
+
+return new(42)
+```
+
+_Configuration_: N/A
+
+_Note_: This rule is irrelevant for Go 1.25-.
 
 ## use-slices-concat
 
