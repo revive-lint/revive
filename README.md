@@ -146,7 +146,7 @@ Since the default behavior of `revive` is compatible with `golint`, without prov
 the only difference you'd notice is faster execution.
 
 `revive` supports a `-config` flag whose value should correspond to a TOML file describing which rules to use for `revive`'s linting.
-If not provided, `revive` will try to use a global config file (assumed to be located at `$HOME/revive.toml`).
+If not provided, `revive` uses the first `revive.toml` found in the current directory, in `$XDG_CONFIG_HOME` (if set) or in `$HOME`, in that order.
 Otherwise, if no configuration TOML file is found then `revive` uses a built-in set of default linting rules.
 
 ### Text Editors
@@ -229,7 +229,7 @@ See its [revive documentation page](https://megalinter.io/latest/descriptors/go_
 
 `revive` accepts the following command line parameters:
 
-- `-config [PATH]` - path to the config file in TOML format, defaults to `$HOME/revive.toml` if present.
+- `-config [PATH]` - path to the config file in TOML format, defaults to the first `revive.toml` found in the current directory, `$XDG_CONFIG_HOME` (if set) or `$HOME`.
 - `-exclude [PATTERN]` - pattern for files/directories/packages to be excluded for linting.
 You can specify the files you want to exclude for linting either as package name (i.e. `github.com/mgechev/revive`),
 list them as individual files (i.e. `file.go`), directories (i.e. `./foo/...`), or any combination of the three.

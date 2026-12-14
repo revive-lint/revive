@@ -28,7 +28,7 @@ type reviveResult struct {
 	stderr   string
 }
 
-func runRevive(t *testing.T, homeConfig, xdgConfig string, args ...string) reviveResult {
+func runRevive(t *testing.T, homeConfig, xdgConfig, cwdConfig string, unsetXDG bool, args ...string) reviveResult {
 	t.Helper()
 
 	self, err := os.Executable()
@@ -38,10 +38,25 @@ func runRevive(t *testing.T, homeConfig, xdgConfig string, args ...string) reviv
 
 	cmd := exec.CommandContext(t.Context(), self, args...)
 	cmd.Dir = "testdata"
+	if cwdConfig != "" {
+		// A revive.toml cannot live in testdata, where it would affect every case.
+		cmd.Dir = t.TempDir()
+		bad, err := os.ReadFile(filepath.Join("testdata", "bad.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cmd.Dir, "bad.go"), bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		writeConfig(t, cmd.Dir, cwdConfig)
+	}
 	home, xdg := t.TempDir(), t.TempDir()
 	writeConfig(t, home, homeConfig)
 	writeConfig(t, xdg, xdgConfig)
-	cmd.Env = []string{"REVIVE_E2E_RUN_REVIVE=1", "HOME=" + home, "USERPROFILE=" + home, "XDG_CONFIG_HOME=" + xdg}
+	cmd.Env = []string{"REVIVE_E2E_RUN_REVIVE=1", "HOME=" + home, "USERPROFILE=" + home}
+	if !unsetXDG {
+		cmd.Env = append(cmd.Env, "XDG_CONFIG_HOME="+xdg)
+	}
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
@@ -80,6 +95,8 @@ func TestRevive(t *testing.T) {
 		args         []string
 		homeConfig   string // revive.toml in $HOME
 		xdgConfig    string // revive.toml in $XDG_CONFIG_HOME
+		cwdConfig    string // revive.toml in the current directory, which then holds only a copy of bad.go
+		unsetXDG     bool   // leave $XDG_CONFIG_HOME unset
 		wantExitCode int
 		wantStdout   []string // substrings; no entry means stdout must be empty
 		wantStderr   []string // substrings
@@ -142,7 +159,38 @@ severity = "error"`,
 			wantStdout:   []string{"exported function Bad should have comment or be unexported"},
 		},
 		{
-			name:       "no config file in $XDG_CONFIG_HOME or $HOME enables the default rules",
+			name: "config from the current directory wins over $XDG_CONFIG_HOME and $HOME",
+			cwdConfig: `warning-code = 4
+[rule.exported]`,
+			xdgConfig: `error-code = 5
+[rule.exported]
+severity = "error"`,
+			homeConfig: `warning-code = 3
+[rule.exported]`,
+			args:         []string{"bad.go"},
+			wantExitCode: 4,
+			wantStdout:   []string{"exported function Bad should have comment or be unexported"},
+		},
+		{
+			name:     "config from the current directory with $XDG_CONFIG_HOME unset",
+			unsetXDG: true,
+			cwdConfig: `warning-code = 4
+[rule.exported]`,
+			args:         []string{"bad.go"},
+			wantExitCode: 4,
+			wantStdout:   []string{"exported function Bad should have comment or be unexported"},
+		},
+		{
+			name:     "config from $HOME with $XDG_CONFIG_HOME unset",
+			unsetXDG: true,
+			homeConfig: `warning-code = 3
+[rule.exported]`,
+			args:         []string{"bad.go"},
+			wantExitCode: 3,
+			wantStdout:   []string{"exported function Bad should have comment or be unexported"},
+		},
+		{
+			name:       "no config file in the current directory, $XDG_CONFIG_HOME or $HOME enables the default rules",
 			args:       []string{"bad.go"},
 			wantStdout: []string{"bad.go:1:1: should have a package comment"},
 		},
@@ -233,7 +281,7 @@ severity = "error"`,
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := runRevive(t, tt.homeConfig, tt.xdgConfig, tt.args...)
+			got := runRevive(t, tt.homeConfig, tt.xdgConfig, tt.cwdConfig, tt.unsetXDG, tt.args...)
 
 			if got.exitCode != tt.wantExitCode {
 				t.Errorf("exit code = %d, want %d\nstdout: %s\nstderr: %s", got.exitCode, tt.wantExitCode, got.stdout, got.stderr)

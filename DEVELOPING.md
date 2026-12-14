@@ -45,8 +45,8 @@ and its `TestMain` sees that variable and calls `RunRevive()` instead of running
 Fixtures for these tests are in [`cli/testdata/`](./cli/testdata): `clean.go` reports nothing, `bad.go` reports two failures,
 and each `.toml` file sets up one configuration under test. The subprocess runs in that directory with `HOME`, `USERPROFILE`,
 and `XDG_CONFIG_HOME` pointed at temporary directories, so a `revive.toml` in your home directory cannot affect the outcome.
-A case that needs one writes it there itself through the `homeConfig` and `xdgConfig` fields. That is how these tests cover
-the default config discovery: `$XDG_CONFIG_HOME/revive.toml` first, then `$HOME/revive.toml`, then the built-in defaults.
+A case that needs one writes it there itself through the `homeConfig`, `xdgConfig` and `cwdConfig` fields. That is how these tests cover
+the default config discovery: `./revive.toml` first, then `$XDG_CONFIG_HOME/revive.toml` (if set), then `$HOME/revive.toml`, then the built-in defaults.
 
 ## Logging
 
