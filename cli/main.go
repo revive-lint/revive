@@ -146,25 +146,23 @@ Example:
 }
 
 func buildDefaultConfigPath() string {
-	var result string
-	var homeDirFile string
-	configFileName := "revive.toml"
-	configDirFile := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), configFileName)
+	const configFileName = "revive.toml"
 
+	candidates := []string{configFileName}
+	if xdgConfigHome := os.Getenv("XDG_CONFIG_HOME"); xdgConfigHome != "" {
+		candidates = append(candidates, filepath.Join(xdgConfigHome, configFileName))
+	}
 	if homeDir, err := os.UserHomeDir(); err == nil {
-		homeDirFile = filepath.Join(homeDir, configFileName)
+		candidates = append(candidates, filepath.Join(homeDir, configFileName))
 	}
 
-	switch {
-	case fileExist(configDirFile):
-		result = configDirFile
-	case fileExist(homeDirFile):
-		result = homeDirFile
-	default:
-		result = ""
+	for _, candidate := range candidates {
+		if fileExist(candidate) {
+			return candidate
+		}
 	}
 
-	return result
+	return ""
 }
 
 func initConfig() (options, error) {
@@ -180,7 +178,7 @@ func initConfig() (options, error) {
 
 	// command line help strings
 	const (
-		configUsage       = "path to the configuration TOML file, defaults to $XDG_CONFIG_HOME/revive.toml or $HOME/revive.toml, if present (i.e. -config myconf.toml)"
+		configUsage       = "path to the configuration TOML file, defaults to the first of ./revive.toml, $XDG_CONFIG_HOME/revive.toml, $HOME/revive.toml (i.e. -config myconf.toml)"
 		excludeUsage      = "list of globs which specify files to be excluded (i.e. -exclude foo/...)"
 		formatterUsage    = "formatter to be used for the output (i.e. -formatter stylish)"
 		versionUsage      = "get revive version"
@@ -228,6 +226,6 @@ func getVersion(builtBy, date, commit, version string) string {
 }
 
 func fileExist(path string) bool {
-	_, err := os.Stat(path) //nolint:gosec // ignore G703: path is the user config location from $XDG_CONFIG_HOME or $HOME
-	return err == nil
+	info, err := os.Stat(path) //nolint:gosec // ignore G703: path is a config location: the current directory, $XDG_CONFIG_HOME or $HOME
+	return err == nil && !info.IsDir()
 }
