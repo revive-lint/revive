@@ -150,6 +150,9 @@ func (w *lintUnhandledErrors) isIgnoredFunc(funcName string) bool {
 }
 
 func (*lintUnhandledErrors) isError(t types.Type) bool {
+	if t.Underlying() == types.Typ[types.Invalid] {
+		return false // unresolved type: AssignableTo reports true for it
+	}
 	return types.AssignableTo(t, errorType)
 }
 
