@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,8 +25,7 @@ func (r *StringFormatRule) Apply(file *lint.File, _ lint.Arguments) []lint.Failu
 		failures = append(failures, failure)
 	}
 
-	rules := make([]stringFormatSubrule, len(r.rules))
-	copy(rules, r.rules)
+	rules := slices.Clone(r.rules)
 	for i := range rules {
 		rules[i].onFailure = onFailure
 	}

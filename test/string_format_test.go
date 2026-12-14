@@ -10,6 +10,7 @@ import (
 	"github.com/mgechev/revive/rule"
 )
 
+// The shared testRule harness lints a single file, so the concurrent case generates its own files.
 func TestStringFormatConcurrentFiles(t *testing.T) {
 	const fileCount = 32
 	dir := t.TempDir()
@@ -24,25 +25,23 @@ func TestStringFormatConcurrentFiles(t *testing.T) {
 	}
 
 	r := &rule.StringFormatRule{}
-	arguments := lint.Arguments{[]any{"fmt.Errorf[0]", "/^good$/"}}
-	if err := r.Configure(arguments); err != nil {
+	if err := r.Configure(lint.Arguments{[]any{"fmt.Errorf[0]", "/^good$/"}}); err != nil {
 		t.Fatal(err)
 	}
-	config := lint.Config{
-		Rules: map[string]lint.RuleConfig{"string-format": {Arguments: arguments}},
-	}
 	linter := lint.New(os.ReadFile, 0)
-	failures, err := linter.Lint([][]string{files}, []lint.Rule{r}, config)
+	failures, err := linter.Lint([][]string{files}, []lint.Rule{r}, lint.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	count := 0
-	for range failures {
-		count++
+	got := map[string]int{}
+	for failure := range failures {
+		got[failure.Position.Start.Filename]++
 	}
-	if count != fileCount {
-		t.Fatalf("got %d findings, want %d", count, fileCount)
+	for _, filename := range files {
+		if got[filename] != 1 {
+			t.Errorf("%s: got %d findings, want 1", filename, got[filename])
+		}
 	}
 }
 
