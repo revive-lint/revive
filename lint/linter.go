@@ -127,12 +127,12 @@ func (l *Linter) Lint(packages [][]string, ruleSet []Rule, config Config) (<-cha
 		ruleSet = timedRules(ruleSet, ruleTimings)
 	}
 
-	doneLint := timing.Track(l.logger, "lint")
 	resolvers, err := newExportResolvers(packages)
 	if err != nil {
 		return nil, err
 	}
 
+	doneLint := timing.Track(l.logger, "lint")
 	var wg errgroup.Group
 	for n := range packages {
 		wg.Go(func() error {

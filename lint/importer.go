@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
+	"golang.org/x/sync/singleflight"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -18,12 +20,14 @@ import (
 // revive is built with -trimpath. Dependencies are loaded lazily in batches and
 // cached for a single lint invocation.
 type moduleExports struct {
-	dir string
+	dir     string
+	pkgDirs []string
 
-	mu      sync.Mutex
-	known   map[string]bool         // Registered package directories.
-	pending []string                // Package directories whose dependencies have not been loaded.
-	exports map[string]exportResult // Export data files and errors indexed by import path.
+	batch    sync.Once
+	batchErr error
+	fallback singleflight.Group
+	mu       sync.RWMutex
+	exports  map[string]exportResult
 }
 
 type exportResult struct {
@@ -54,30 +58,15 @@ func newExportResolvers(pkgs [][]string) ([]*moduleExports, error) {
 			}
 			m = byModule[root]
 			if m == nil {
-				m = &moduleExports{dir: root}
+				m = &moduleExports{dir: root, exports: map[string]exportResult{}}
 				byModule[root] = m
 			}
-			m.addPackage(dir)
+			m.pkgDirs = append(m.pkgDirs, dir)
 			byDir[dir] = m
 		}
 		resolvers[n] = m
 	}
 	return resolvers, nil
-}
-
-func (m *moduleExports) addPackage(dir string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if m.known[dir] {
-		return
-	}
-	if m.known == nil {
-		m.known = map[string]bool{}
-		m.exports = map[string]exportResult{}
-	}
-	m.known[dir] = true
-	m.pending = append(m.pending, dir)
 }
 
 // lookup implements [go/importer.Lookup].
@@ -86,64 +75,86 @@ func (m *moduleExports) lookup(path string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return os.OpenInRoot(filepath.Dir(file), filepath.Base(file))
+	return os.Open(file) //nolint:gosec // The Go package driver supplies the export file path, which may be a symlink.
 }
 
 func (m *moduleExports) exportFile(path string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if res, ok := m.exports[path]; ok {
+	m.batch.Do(func() { m.batchErr = m.loadDirectImports() })
+	if res, ok := m.cachedExport(path); ok {
 		return res.file, res.err
-	}
-	var batchErr error
-	if len(m.pending) > 0 {
-		batchErr = m.loadPending()
-		if res, ok := m.exports[path]; ok {
-			return res.file, res.err
-		}
 	}
 
 	// Individual file sets may not form a buildable package. Resolve their
 	// imports directly when dependency discovery did not find them.
+	result, _, _ := m.fallback.Do(path, func() (any, error) {
+		// Another fallback may have finished since the cache check above.
+		if res, ok := m.cachedExport(path); ok {
+			return res, nil
+		}
+		res := m.loadExport(path)
+		m.mu.Lock()
+		m.exports[path] = res
+		m.mu.Unlock()
+		return res, nil
+	})
+	res, _ := result.(exportResult)
+	return res.file, res.err
+}
+
+func (m *moduleExports) cachedExport(path string) (exportResult, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	res, ok := m.exports[path]
+	return res, ok
+}
+
+func (m *moduleExports) loadExport(path string) exportResult {
 	pkgs, err := packages.Load(&packages.Config{
 		Dir:  m.dir,
 		Mode: packages.NeedName | packages.NeedExportFile,
 	}, path)
-	var file string
 	for _, pkg := range pkgs {
 		if pkg.PkgPath != path {
 			continue
 		}
-		file = pkg.ExportFile
-		if file != "" {
-			break
+		res := packageExport(pkg)
+		if res.file != "" {
+			return res
 		}
-		for _, pkgErr := range pkg.Errors {
-			err = errors.Join(err, pkgErr)
-		}
+		err = errors.Join(err, res.err)
 	}
-	if file == "" {
-		err = errors.Join(batchErr, err)
-		if err == nil {
-			err = errors.New("package could not be loaded")
-		}
-		err = fmt.Errorf("no export data for %q: %w", path, err)
+	err = errors.Join(err, m.batchErr)
+	if err == nil {
+		err = errors.New("package could not be loaded")
 	}
-	m.exports[path] = exportResult{file: file, err: err}
-	return file, err
+	return exportResult{err: fmt.Errorf("no export data for %q: %w", path, err)}
 }
 
-// loadPending resolves export data for pending packages and their dependencies.
-// It discovers test imports separately to avoid compiling test variants and generated test mains.
-func (m *moduleExports) loadPending() error {
-	patterns := make([]string, 0, len(m.pending))
-	for _, dir := range m.pending {
+// packageExport returns a file or the package-specific reason export data is unavailable.
+func packageExport(pkg *packages.Package) exportResult {
+	if pkg.ExportFile != "" {
+		return exportResult{file: pkg.ExportFile}
+	}
+	var err error
+	for _, pkgErr := range pkg.Errors {
+		err = errors.Join(err, pkgErr)
+	}
+	if err != nil {
+		err = fmt.Errorf("no export data for %q: %w", pkg.PkgPath, err)
+	}
+	return exportResult{err: err}
+}
+
+// loadDirectImports discovers direct imports, including those from test variants.
+// It runs once before callers can read or write the export cache.
+func (m *moduleExports) loadDirectImports() error {
+	patterns := make([]string, 0, len(m.pkgDirs))
+	for _, dir := range m.pkgDirs {
 		patterns = append(patterns, m.relativeDir(dir))
 	}
-	m.pending = nil
 	pkgs, err := packages.Load(&packages.Config{
-		Dir:   m.dir,
+		Dir: m.dir,
+		// NeedDeps populates PkgPath on imported packages, including vendored imports.
 		Mode:  packages.NeedName | packages.NeedImports | packages.NeedDeps,
 		Tests: true,
 	}, patterns...)
@@ -153,31 +164,36 @@ func (m *moduleExports) loadPending() error {
 
 	var discoveryErr error
 	importMap := map[string]string{}
-	paths := map[string]bool{}
+	paths := map[string]struct{}{}
 	patterns = nil
-	packages.Visit(pkgs, func(pkg *packages.Package) bool {
+	for _, pkg := range pkgs {
+		if pkg.Name == "main" && strings.HasSuffix(pkg.PkgPath, ".test") {
+			continue
+		}
 		for _, pkgErr := range pkg.Errors {
 			discoveryErr = errors.Join(discoveryErr, pkgErr)
 		}
 		for path, imported := range pkg.Imports {
-			importMap[path] = imported.PkgPath
+			target := imported.PkgPath
+			if target == "" || target == "unsafe" {
+				continue
+			}
+			if path != target {
+				importMap[path] = target
+			}
+			if _, ok := paths[target]; !ok {
+				paths[target] = struct{}{}
+				patterns = append(patterns, target)
+			}
 		}
-		isTestMain := pkg.Name == "main" && strings.HasSuffix(pkg.PkgPath, ".test")
-		if pkg.ID != pkg.PkgPath || isTestMain {
-			return true
-		}
-		if _, ok := m.exports[pkg.PkgPath]; !ok && !paths[pkg.PkgPath] {
-			paths[pkg.PkgPath] = true
-			patterns = append(patterns, pkg.PkgPath)
-		}
-		return true
-	}, nil)
+	}
 	if discoveryErr != nil {
 		discoveryErr = fmt.Errorf("discover package dependencies: %w", discoveryErr)
 	}
 	if len(patterns) == 0 {
 		return discoveryErr
 	}
+	slices.Sort(patterns)
 
 	pkgs, err = packages.Load(&packages.Config{
 		Dir:  m.dir,
@@ -186,13 +202,13 @@ func (m *moduleExports) loadPending() error {
 	if err != nil {
 		return errors.Join(discoveryErr, fmt.Errorf("load package export data: %w", err))
 	}
-	var exportErr error
 	for _, pkg := range pkgs {
-		if pkg.ExportFile != "" {
-			m.exports[pkg.PkgPath] = exportResult{file: pkg.ExportFile}
+		if _, ok := paths[pkg.PkgPath]; !ok {
+			continue
 		}
-		for _, pkgErr := range pkg.Errors {
-			exportErr = errors.Join(exportErr, pkgErr)
+		res := packageExport(pkg)
+		if res.file != "" || (res.err != nil && m.exports[pkg.PkgPath].file == "") {
+			m.exports[pkg.PkgPath] = res
 		}
 	}
 
@@ -205,16 +221,16 @@ func (m *moduleExports) loadPending() error {
 			}
 		}
 	}
-	if exportErr != nil {
-		exportErr = fmt.Errorf("load package export data: %w", exportErr)
-	}
-	return errors.Join(discoveryErr, exportErr)
+	return discoveryErr
 }
 
 func (m *moduleExports) relativeDir(dir string) string {
 	rel, err := filepath.Rel(m.dir, dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return dir
+	}
+	if rel == "." {
+		return rel
 	}
 	return "." + string(filepath.Separator) + rel
 }

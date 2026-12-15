@@ -48,9 +48,16 @@ func TestPackage_TypeCheckResolvesModuleImports(t *testing.T) {
 		"go.mod": "module example.com/m\n\ngo 1.21\n",
 		"b/b.go": `package b
 
+import "example.com/m/transitive"
+
 type T struct{}
 
 func New() T { return T{} }
+func NewTransitive() transitive.T { return transitive.T{} }
+`,
+		"transitive/transitive.go": `package transitive
+
+type T struct{}
 `,
 		"a/a.go": `package a
 
@@ -63,6 +70,7 @@ import (
 var (
 	X = b.New()
 	Y = strings.ToUpper("")
+	Transitive = b.NewTransitive()
 )
 `,
 		"a/a2.go": `package a
@@ -134,6 +142,7 @@ var (
 		"example.com/m/b.T",
 		"example.com/m/externaldep.T",
 		"example.com/m/internaldep.T",
+		"example.com/m/transitive.T",
 		"string",
 	}
 	if !slices.Equal(got, want) {
