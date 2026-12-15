@@ -118,6 +118,8 @@ Line length in this and other Markdown files is capped at 150 characters (200 in
 - Don't relax thresholds in [`.golangci.yml`](.golangci.yml) or [`revive.toml`](revive.toml) to avoid fixing a finding.
 - Don't add a dependency without a strong reason; `revive` deliberately keeps its dependency tree small. Run `go mod tidy` afterwards.
 - Don't introduce assertion libraries (`testify`, `gomega`, …) — the project uses the standard `testing` package by design.
+- Don't inline Go source in tests. Always put fixtures in files under `testdata/` and run them with `testRule`;
+  if a fixture needs exact bytes (e.g. CRLF), mark it `-text` in [`.gitattributes`](.gitattributes).
 - Don't reformat or restructure files unrelated to the change. Keep diffs reviewable.
 - Don't edit generated TOCs in `README.md` / `RULES_DESCRIPTIONS.md` by hand.
 - Don't let `Configure` keep state from a previous call: rules are singletons and may be configured more than once,
