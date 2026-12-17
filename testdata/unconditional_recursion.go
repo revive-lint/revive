@@ -206,3 +206,32 @@ func NewFactory() int {
 }
 
 var defaultFactory = NewFactory()
+
+// The function name is shadowed by a local variable.
+func shadowedByVar(e int) bool {
+	var shadowedByVar func(e int) bool
+	shadowedByVar = func(e int) bool {
+		if e > 0 {
+			return shadowedByVar(e - 1)
+		}
+		return true
+	}
+	return shadowedByVar(e)
+}
+
+func shadowedByShortVarDecl() {
+	shadowedByShortVarDecl := func() {}
+	shadowedByShortVarDecl()
+}
+
+func shadowedByParam(shadowedByParam func()) {
+	shadowedByParam()
+}
+
+func notShadowedInOtherFunc() {
+	_ = func() {
+		notShadowedInOtherFunc := 1
+		_ = notShadowedInOtherFunc
+	}
+	notShadowedInOtherFunc() // MATCH /unconditional recursive call/
+}

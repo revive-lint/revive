@@ -63,9 +63,11 @@ type funcDesc struct {
 	id         *ast.Ident
 }
 
+// equal also compares the objects the function identifiers resolve to,
+// so a local variable or parameter that shadows a function name does not match.
 func (fd *funcDesc) equal(other *funcDesc) bool {
 	receiversAreEqual := (fd.receiverID == nil && other.receiverID == nil) || fd.receiverID != nil && other.receiverID != nil && fd.receiverID.Name == other.receiverID.Name
-	idsAreEqual := (fd.id == nil && other.id == nil) || fd.id.Name == other.id.Name
+	idsAreEqual := (fd.id == nil && other.id == nil) || fd.id.Name == other.id.Name && fd.id.Obj == other.id.Obj
 
 	return receiversAreEqual && idsAreEqual
 }
