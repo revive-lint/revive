@@ -1,6 +1,7 @@
 package rule
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -19,14 +20,17 @@ type UnclosedHTTPBodyRule struct{}
 
 // Apply applies the rule to given file.
 func (*UnclosedHTTPBodyRule) Apply(file *lint.File, _ lint.Arguments) []lint.Failure {
-	if file.Pkg.TypeCheck() != nil {
-		return nil
-	}
+	// On error the type information is partial, which is enough to check the calls whose types are known.
+	file.Pkg.TypeCheck() //nolint:errcheck,gosec // G104: Errors unhandled
 
 	w := &lintUnclosedHTTPBody{info: file.Pkg.TypesInfo(), pkg: file.Pkg, nopBodyFuncs: map[*types.Func]bool{}}
 	for _, decl := range file.AST.Decls {
 		w.checkDecl(decl)
 	}
+
+	slices.SortFunc(w.failures, func(a, b lint.Failure) int {
+		return cmp.Or(cmp.Compare(a.Node.Pos(), b.Node.Pos()), cmp.Compare(a.Node.End(), b.Node.End()))
+	})
 
 	return w.failures
 }
@@ -44,7 +48,7 @@ type lintUnclosedHTTPBody struct {
 	failures []lint.Failure
 	// decl is the top-level declaration being checked.
 	decl ast.Decl
-	// nopBodyFuncs caches, for functions of the package, if they replace the body of a response with a no-op closer.
+	// nopBodyFuncs caches, for functions of the package, if they return a response whose body does not need to be closed.
 	nopBodyFuncs map[*types.Func]bool
 }
 
@@ -55,6 +59,13 @@ type httpResponseProducer struct {
 	// block is the innermost block (or case clause) containing the call.
 	block   ast.Node
 	handled bool
+}
+
+// httpBodyReplacement is an assignment that replaces the body of a response with a no-op closer.
+type httpBodyReplacement struct {
+	assign *ast.AssignStmt
+	// block is the innermost block (or case clause) containing the assignment.
+	block ast.Node
 }
 
 // httpResponseUse is a use of a variable holding an *http.Response.
@@ -104,20 +115,17 @@ func (w *lintUnclosedHTTPBody) checkProducers(decl ast.Decl, obj types.Object, p
 	}
 
 	var uses []httpResponseUse
-	var replacements []*ast.AssignStmt
+	var replacements []httpBodyReplacement
 	walkWithStack(decl, func(node ast.Node, stack []ast.Node) {
 		if assign, ok := node.(*ast.AssignStmt); ok && w.replacesBodyWithNop(assign, obj) {
-			replacements = append(replacements, assign)
+			replacements = append(replacements, httpBodyReplacement{assign: assign, block: innermostBlock(stack)})
 			return
 		}
 
 		id, ok := node.(*ast.Ident)
-		if !ok || lhsIdents[id] || w.info.Uses[id] != obj {
-			return
-		}
-
-		if w.isResponseHandled(stack) {
-			uses = append(uses, httpResponseUse{pos: id.Pos(), lit: innermostFuncLit(stack), deferredLit: innermostDeferredFuncLit(stack)})
+		isUse := ok && !lhsIdents[id] && w.info.Uses[id] == obj
+		if isReturnOfNamedResult(stack, obj) || isUse && w.isResponseHandled(stack, map[types.Object]bool{obj: true}) {
+			uses = append(uses, httpResponseUse{pos: node.Pos(), lit: innermostFuncLit(stack), deferredLit: innermostDeferredFuncLit(stack)})
 		}
 	})
 
@@ -138,8 +146,8 @@ func (w *lintUnclosedHTTPBody) checkProducers(decl ast.Decl, obj types.Object, p
 
 // useAppliesTo tells if the use of the variable may refer to the response returned by the producer.
 //
-// A use inside a function literal that does not contain the producer may run at any time (e.g. a deferred closure),
-// so it applies to every producer. Otherwise it applies to a producer that precedes it,
+// A use inside a function literal may run after a producer that follows the literal (e.g. a deferred closure),
+// so it applies to such a producer. Otherwise it applies to a producer that precedes it,
 // unless another producer between them always runs before the use, i.e. it is in a block that contains the use.
 // Producers in other branches, like in
 //
@@ -152,17 +160,13 @@ func (w *lintUnclosedHTTPBody) checkProducers(decl ast.Decl, obj types.Object, p
 //
 // do not hide each other.
 func useAppliesTo(use httpResponseUse, p *httpResponseProducer, prods []*httpResponseProducer) bool {
-	if use.lit != nil && (p.call.Pos() < use.lit.Pos() || p.call.End() > use.lit.End()) {
-		return true
-	}
-
 	if p.call.Pos() >= use.pos {
-		return false
+		return use.lit != nil && !containsNode(use.lit, p.call)
 	}
 
 	for _, other := range prods {
 		between := other.call.Pos() > p.call.Pos() && other.call.Pos() < use.pos
-		if between && other.block != nil && other.block.Pos() <= use.pos && use.pos < other.block.End() {
+		if between && containsPos(other.block, use.pos) {
 			return false
 		}
 	}
@@ -178,18 +182,19 @@ func useAppliesTo(use httpResponseUse, p *httpResponseProducer, prods []*httpRes
 //
 // In that case the use does not close the original body, nor makes it escape.
 // A deferred function literal runs when the function returns, so after any replacement outside of it.
-func isBodyReplacedBefore(use httpResponseUse, p *httpResponseProducer, replacements []*ast.AssignStmt) bool {
+// Replacements that may not run between the producer and the use, because they are in another branch, are ignored.
+func isBodyReplacedBefore(use httpResponseUse, p *httpResponseProducer, replacements []httpBodyReplacement) bool {
 	for _, r := range replacements {
-		if r.Pos() < p.call.End() {
+		if r.assign.Pos() < p.call.End() || !containsPos(r.block, use.pos) && !containsPos(r.block, p.call.Pos()) {
 			continue
 		}
 
-		if r.End() <= use.pos {
+		if r.assign.End() <= use.pos {
 			return true
 		}
 
 		lit := use.deferredLit
-		if lit != nil && !containsNode(lit, r) && !containsNode(lit, p.call) {
+		if lit != nil && !containsNode(lit, r.assign) && !containsNode(lit, p.call) {
 			return true
 		}
 	}
@@ -201,7 +206,7 @@ func isBodyReplacedBefore(use httpResponseUse, p *httpResponseProducer, replacem
 // with a body that does not need to be closed, like [io.NopCloser].
 func (w *lintUnclosedHTTPBody) replacesBodyWithNop(assign *ast.AssignStmt, obj types.Object) bool {
 	return slices.ContainsFunc(w.nopBodyTargets(assign), func(x ast.Expr) bool {
-		id, ok := x.(*ast.Ident)
+		id, ok := ast.Unparen(x).(*ast.Ident)
 		return ok && w.info.Uses[id] == obj
 	})
 }
@@ -215,7 +220,7 @@ func (w *lintUnclosedHTTPBody) nopBodyTargets(assign *ast.AssignStmt) []ast.Expr
 
 	var targets []ast.Expr
 	for i, lhs := range assign.Lhs {
-		sel, ok := lhs.(*ast.SelectorExpr)
+		sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
 		if ok && sel.Sel.Name == "Body" && w.isNopBody(assign.Rhs[i]) {
 			targets = append(targets, sel.X)
 		}
@@ -278,7 +283,17 @@ func identOf(expr ast.Expr) *ast.Ident {
 	return nil
 }
 
-// returnsNopBody tells if the call is to a function of the package that replaces the body of a response
+// httpBodyKind tells what is known about the body of a response.
+// The kinds are ordered: the kind of a response that may have several bodies is the greatest one.
+type httpBodyKind int
+
+const (
+	httpBodyNone httpBodyKind = iota // no response, or a response without body
+	httpBodyNop                      // the body does not need to be closed, like [io.NopCloser]
+	httpBodyReal                     // the body must be closed, or is unknown
+)
+
+// returnsNopBody tells if the call is to a function of the package that always returns a response
 // with a body that does not need to be closed, like a helper that reads and closes the body, then returns
 // the response with its body replaced by [io.NopCloser].
 // Functions declared in other packages are not analyzed.
@@ -292,40 +307,168 @@ func (w *lintUnclosedHTTPBody) returnsNopBody(call *ast.CallExpr) bool {
 		return result
 	}
 
-	result := false
-	if decl := w.funcDecl(fn); decl != nil && decl.Body != nil {
-		ast.Inspect(decl.Body, func(node ast.Node) bool {
-			switch n := node.(type) {
-			case *ast.AssignStmt:
-				result = slices.ContainsFunc(w.nopBodyTargets(n), func(x ast.Expr) bool {
-					return isHTTPResponseOrValue(w.info.TypeOf(x))
-				})
-			case *ast.CompositeLit:
-				result = w.isNopBodyResponseLit(n)
-			}
-			return !result
-		})
-	}
-
+	w.nopBodyFuncs[fn] = false // for recursive functions
+	result := w.returnedBodyKind(fn) == httpBodyNop
 	w.nopBodyFuncs[fn] = result
 	return result
 }
 
-// isNopBodyResponseLit tells if the composite literal is an [http.Response] with a body that does not need to be closed,
-// like a call to [io.NopCloser].
-func (w *lintUnclosedHTTPBody) isNopBodyResponseLit(lit *ast.CompositeLit) bool {
-	if !isHTTPResponseOrValue(w.info.TypeOf(lit)) {
-		return false
+// returnedBodyKind returns the kind of body of the responses returned by the function.
+func (w *lintUnclosedHTTPBody) returnedBodyKind(fn *types.Func) httpBodyKind {
+	decl := w.funcDecl(fn)
+	results := fn.Signature().Results()
+	idx := httpResponseIndex(results)
+	if decl == nil || decl.Body == nil || idx < 0 {
+		return httpBodyReal
 	}
 
-	return slices.ContainsFunc(lit.Elts, func(elt ast.Expr) bool {
+	kind := httpBodyNone
+	walkWithStack(decl.Body, func(node ast.Node, stack []ast.Node) {
+		ret, ok := node.(*ast.ReturnStmt)
+		if !ok || innermostFuncLit(stack) != nil {
+			return
+		}
+
+		switch len(ret.Results) {
+		case 0:
+			kind = max(kind, w.varBodyKind(decl.Body, results.At(idx), ret.Pos()))
+		case results.Len():
+			kind = max(kind, w.responseBodyKind(decl.Body, ret.Results[idx], ret.Pos()))
+		default: // return f()
+			kind = max(kind, w.responseBodyKind(decl.Body, ret.Results[0], ret.Pos()))
+		}
+	})
+
+	return kind
+}
+
+// responseBodyKind returns the kind of body of the response the expression evaluates to
+// at the given position of the function body.
+func (w *lintUnclosedHTTPBody) responseBodyKind(body *ast.BlockStmt, expr ast.Expr, pos token.Pos) httpBodyKind {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.UnaryExpr: // &resp
+		return w.responseBodyKind(body, e.X, pos)
+	case *ast.StarExpr:
+		return w.responseBodyKind(body, e.X, pos)
+	case *ast.CompositeLit:
+		return w.literalBodyKind(e)
+	case *ast.CallExpr:
+		isNew := w.info.Types[e.Fun].IsBuiltin() && len(e.Args) == 1 && w.info.Types[e.Args[0]].IsType()
+		switch {
+		case isNew: // a zero response has no body
+			return httpBodyNone
+		case w.isNoopBodyCall(e) || w.returnsNopBody(e):
+			return httpBodyNop
+		}
+	case *ast.Ident:
+		if w.info.Types[e].IsNil() {
+			return httpBodyNone
+		}
+		if v, ok := w.info.ObjectOf(e).(*types.Var); ok {
+			return w.varBodyKind(body, v, pos)
+		}
+	}
+
+	return httpBodyReal
+}
+
+// literalBodyKind returns the kind of body of an [http.Response] literal.
+func (w *lintUnclosedHTTPBody) literalBodyKind(lit *ast.CompositeLit) httpBodyKind {
+	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
-			return false
+			return httpBodyReal
 		}
-		key, ok := kv.Key.(*ast.Ident)
-		return ok && key.Name == "Body" && w.isNopBody(kv.Value)
+		if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Body" {
+			return w.bodyKind(kv.Value)
+		}
+	}
+
+	return httpBodyNone
+}
+
+// bodyKind returns the kind of the body the expression evaluates to.
+func (w *lintUnclosedHTTPBody) bodyKind(expr ast.Expr) httpBodyKind {
+	switch {
+	case w.info.Types[expr].IsNil():
+		return httpBodyNone
+	case w.isNopBody(expr):
+		return httpBodyNop
+	}
+	return httpBodyReal
+}
+
+// varBodyKind returns the kind of body of the response held by the variable at the given position of the function body.
+//
+// An assignment is ignored if a later one always overrides it before the position is reached,
+// i.e. the later one is in a block that contains the first assignment or the position.
+func (w *lintUnclosedHTTPBody) varBodyKind(body *ast.BlockStmt, v *types.Var, pos token.Pos) httpBodyKind {
+	type assignment struct {
+		pos   token.Pos
+		block ast.Node
+		kind  httpBodyKind
+	}
+
+	var assignments []assignment
+	switch v.Kind() {
+	case types.LocalVar, types.ResultVar:
+	default: // the variable is set outside of the function
+		assignments = append(assignments, assignment{pos: v.Pos(), kind: httpBodyReal})
+	}
+
+	walkWithStack(body, func(node ast.Node, stack []ast.Node) {
+		if node.End() > pos {
+			return
+		}
+		if kind, ok := w.assignedBodyKind(body, node, v); ok {
+			assignments = append(assignments, assignment{pos: node.Pos(), block: innermostBlock(stack), kind: kind})
+		}
 	})
+
+	result := httpBodyNone
+	for i, a := range assignments {
+		overridden := slices.ContainsFunc(assignments[i+1:], func(later assignment) bool {
+			return containsPos(later.block, a.pos) || containsPos(later.block, pos)
+		})
+		if !overridden {
+			result = max(result, a.kind)
+		}
+	}
+
+	return result
+}
+
+// assignedBodyKind returns the kind of body that the statement gives to the response held by the variable,
+// by assigning either the variable or its Body field. The boolean result is false if it assigns neither.
+func (w *lintUnclosedHTTPBody) assignedBodyKind(body *ast.BlockStmt, stmt ast.Node, v *types.Var) (httpBodyKind, bool) {
+	var lhs, rhs []ast.Expr
+	switch s := stmt.(type) {
+	case *ast.AssignStmt:
+		lhs, rhs = s.Lhs, s.Rhs
+	case *ast.ValueSpec:
+		lhs, rhs = identsToExprs(s.Names), s.Values
+	}
+
+	for i, target := range lhs {
+		if len(rhs) == 0 {
+			break // declaration without value
+		}
+		value := rhs[min(i, len(rhs)-1)] // the same call for all the targets in `resp, err := f()`
+
+		switch t := ast.Unparen(target).(type) {
+		case *ast.Ident:
+			if w.info.ObjectOf(t) == v {
+				return w.responseBodyKind(body, value, stmt.Pos()), true
+			}
+		case *ast.SelectorExpr:
+			id, ok := ast.Unparen(t.X).(*ast.Ident)
+			if ok && t.Sel.Name == "Body" && w.info.Uses[id] == v {
+				return w.bodyKind(value), true
+			}
+		}
+	}
+
+	return httpBodyNone, false
 }
 
 // funcDecl returns the declaration of the function in the package, or nil if it is not found.
@@ -353,11 +496,7 @@ func (w *lintUnclosedHTTPBody) responseIndex(call *ast.CallExpr) int {
 
 	switch t := w.info.TypeOf(call).(type) {
 	case *types.Tuple:
-		for i := range t.Len() {
-			if isHTTPResponse(t.At(i).Type()) {
-				return i
-			}
-		}
+		return httpResponseIndex(t)
 	default:
 		if isHTTPResponse(t) {
 			return 0
@@ -429,30 +568,34 @@ func assignTarget(lhs, rhs []ast.Expr, call *ast.CallExpr, idx int) ast.Expr {
 	return nil
 }
 
+// handledFunc tells if the use of a variable or body (the last node of the stack) closes the body of the response
+// or makes it escape the function. The visited variables are not followed again.
+type handledFunc func(stack []ast.Node, visited map[types.Object]bool) bool
+
 // isResponseHandled tells if the use of a response variable (the last node of the stack) closes its body
 // or makes the response escape the function.
-func (w *lintUnclosedHTTPBody) isResponseHandled(stack []ast.Node) bool {
-	id := stack[len(stack)-1]
-	switch parent := parentOf(stack).(type) {
+func (w *lintUnclosedHTTPBody) isResponseHandled(stack []ast.Node, visited map[types.Object]bool) bool {
+	path := w.sameValuePath(stack)
+	resp := path[len(path)-1]
+	switch parent := parentOf(path).(type) {
 	case *ast.SelectorExpr:
-		if w.isResponseWriteCall(stack[:len(stack)-1]) {
+		selPath := path[:len(path)-1]
+		if w.isResponseWriteCall(selPath) {
 			return true // Response.Write closes the body after sending it
 		}
 		if parent.Sel.Name != "Body" {
 			return false // other fields and methods, like resp.StatusCode
 		}
-		return w.isBodyHandled(stack[:len(stack)-1], map[types.Object]bool{})
+		return w.isBodyHandled(selPath, visited)
 	case *ast.CallExpr:
-		if parent.Fun == id {
-			return false
-		}
-		t := argParamType(w.info, parent, id)
 		// passing the response to an interface parameter, like in fmt.Print(resp), does not close the body
-		return t == nil || !types.IsInterface(t)
+		return w.isArgHandled(parent, resp, func(t types.Type) bool { return !types.IsInterface(t) })
 	case *ast.AssignStmt:
-		return !isInExprs(id, parent.Lhs)
-	case *ast.BinaryExpr, *ast.ParenExpr:
-		return false
+		return w.isAliasHandled(parent.Lhs, parent.Rhs, resp, visited, w.isResponseHandled)
+	case *ast.ValueSpec:
+		return w.isAliasHandled(identsToExprs(parent.Names), parent.Values, resp, visited, w.isResponseHandled)
+	case *ast.BinaryExpr, *ast.SwitchStmt, *ast.CaseClause:
+		return false // comparisons
 	}
 
 	// returned, sent, stored in a composite literal, address taken, ...
@@ -466,8 +609,9 @@ func (w *lintUnclosedHTTPBody) isResponseWriteCall(stack []ast.Node) bool {
 		return false
 	}
 
-	call, ok := parentOf(stack).(*ast.CallExpr)
-	if !ok || call.Fun != sel {
+	path := w.sameValuePath(stack)
+	call, ok := parentOf(path).(*ast.CallExpr)
+	if !ok || call.Fun != path[len(path)-1] {
 		return false
 	}
 
@@ -478,36 +622,71 @@ func (w *lintUnclosedHTTPBody) isResponseWriteCall(stack []ast.Node) bool {
 // isBodyHandled tells if the use of a response body (the last node of the stack) closes it
 // or makes it escape the function.
 func (w *lintUnclosedHTTPBody) isBodyHandled(stack []ast.Node, visited map[types.Object]bool) bool {
-	body := stack[len(stack)-1]
-	switch parent := parentOf(stack).(type) {
+	path := w.sameValuePath(stack)
+	body := path[len(path)-1]
+	switch parent := parentOf(path).(type) {
 	case *ast.SelectorExpr:
 		return parent.Sel.Name == "Close"
 	case *ast.CallExpr:
-		if parent.Fun == body {
-			return false
-		}
-		t := argParamType(w.info, parent, body)
-		return t == nil || hasCloseMethod(t)
+		return w.isArgHandled(parent, body, hasCloseMethod)
 	case *ast.AssignStmt:
-		if isInExprs(body, parent.Lhs) {
-			return false
-		}
-		return w.isAliasHandled(parent.Lhs, parent.Rhs, body, visited)
+		return w.isAliasHandled(parent.Lhs, parent.Rhs, body, visited, w.isBodyHandled)
 	case *ast.ValueSpec:
-		return w.isAliasHandled(identsToExprs(parent.Names), parent.Values, body, visited)
-	case *ast.BinaryExpr, *ast.ParenExpr:
-		return false
+		return w.isAliasHandled(identsToExprs(parent.Names), parent.Values, body, visited, w.isBodyHandled)
+	case *ast.BinaryExpr, *ast.SwitchStmt, *ast.CaseClause:
+		return false // comparisons
 	}
 
 	// returned, sent, stored in a composite literal, ...
 	return true
 }
 
-// isAliasHandled checks the variable that receives the body in an assignment or declaration, like in `body := resp.Body`.
-func (w *lintUnclosedHTTPBody) isAliasHandled(lhs, rhs []ast.Expr, body ast.Node, visited map[types.Object]bool) bool {
+// sameValuePath returns the stack up to the outermost expression that has the same value as its last node,
+// skipping parentheses, dereferences and type conversions, like in `io.Reader((resp.Body))`.
+func (w *lintUnclosedHTTPBody) sameValuePath(stack []ast.Node) []ast.Node {
+	path := stack
+	for {
+		switch parent := parentOf(path).(type) {
+		case *ast.ParenExpr, *ast.StarExpr:
+		case *ast.CallExpr:
+			if fun, ok := w.info.Types[parent.Fun]; !ok || !fun.IsType() {
+				return path
+			}
+		default:
+			return path
+		}
+		path = path[:len(path)-1]
+	}
+}
+
+// isArgHandled tells if the function called is assumed to close the body it receives through the argument.
+// It depends on the type of the parameter, checked by closes.
+func (w *lintUnclosedHTTPBody) isArgHandled(call *ast.CallExpr, arg ast.Node, closes func(types.Type) bool) bool {
+	if call.Fun == arg {
+		return false
+	}
+
+	if w.info.Types[call.Fun].IsBuiltin() {
+		id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+		return !ok || id.Name != "print" && id.Name != "println" // the others, like append, store the argument
+	}
+
+	t := argParamType(w.info, call, arg)
+	return t == nil || t == types.Typ[types.Invalid] || closes(t)
+}
+
+// isAliasHandled checks the variable that receives the response or its body in an assignment or declaration,
+// like in `body := resp.Body`.
+func (w *lintUnclosedHTTPBody) isAliasHandled(
+	lhs, rhs []ast.Expr, value ast.Node, visited map[types.Object]bool, isHandled handledFunc,
+) bool {
+	if isInExprs(value, lhs) {
+		return false // the variable is assigned, not used
+	}
+
 	var target ast.Expr
 	for i, r := range rhs {
-		if r == body && i < len(lhs) {
+		if r == value && i < len(lhs) {
 			target = lhs[i]
 		}
 	}
@@ -531,23 +710,41 @@ func (w *lintUnclosedHTTPBody) isAliasHandled(lhs, rhs []ast.Expr, body ast.Node
 	}
 	visited[obj] = true
 
-	return w.isAliasUsedToClose(obj, visited)
-}
-
-// isAliasUsedToClose tells if a variable holding a response body is closed or escapes the function.
-func (w *lintUnclosedHTTPBody) isAliasUsedToClose(alias types.Object, visited map[types.Object]bool) bool {
 	handled := false
 	walkWithStack(w.decl, func(node ast.Node, stack []ast.Node) {
 		if handled {
 			return
 		}
 		id, ok := node.(*ast.Ident)
-		if ok && w.info.Uses[id] == alias && w.isBodyHandled(stack, visited) {
-			handled = true
-		}
+		isUse := ok && w.info.Uses[id] == obj
+		handled = isReturnOfNamedResult(stack, obj) || isUse && isHandled(stack, visited)
 	})
 
 	return handled
+}
+
+// isReturnOfNamedResult tells if the last node of the stack is a return statement without operands
+// in a function that has the variable as a named result.
+func isReturnOfNamedResult(stack []ast.Node, obj types.Object) bool {
+	ret, ok := stack[len(stack)-1].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) > 0 {
+		return false
+	}
+
+	for _, node := range slices.Backward(stack) {
+		var results *ast.FieldList
+		switch fn := node.(type) {
+		case *ast.FuncLit:
+			results = fn.Type.Results
+		case *ast.FuncDecl:
+			results = fn.Type.Results
+		default:
+			continue
+		}
+		return results != nil && results.Pos() <= obj.Pos() && obj.Pos() < results.End()
+	}
+
+	return false
 }
 
 // argParamType returns the type of the parameter that receives the argument, or nil if it cannot be determined.
@@ -598,9 +795,14 @@ func isHTTPResponse(t types.Type) bool {
 	return astutils.IsPointerToPkgDotType(types.Unalias(t), "net/http", "Response")
 }
 
-// isHTTPResponseOrValue tells if the type is http.Response or *http.Response.
-func isHTTPResponseOrValue(t types.Type) bool {
-	return t != nil && (isHTTPResponse(t) || isHTTPResponse(types.NewPointer(types.Unalias(t))))
+// httpResponseIndex returns the position of the *http.Response in the tuple, or -1 if there is none.
+func httpResponseIndex(tuple *types.Tuple) int {
+	for i := range tuple.Len() {
+		if isHTTPResponse(tuple.At(i).Type()) {
+			return i
+		}
+	}
+	return -1
 }
 
 func identsToExprs(idents []*ast.Ident) []ast.Expr {
@@ -622,12 +824,27 @@ func parentOf(stack []ast.Node) ast.Node {
 	return stack[len(stack)-2]
 }
 
-// innermostBlock returns the innermost block statement or case clause of the stack.
+// innermostBlock returns the innermost node of the stack whose content is executed conditionally or separately:
+// a block statement, a case clause, an `else if`, or the post statement of a loop.
 func innermostBlock(stack []ast.Node) ast.Node {
-	for _, node := range slices.Backward(stack) {
-		switch node.(type) {
+	for i, node := range slices.Backward(stack) {
+		switch n := node.(type) {
 		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
-			return node
+			return n
+		}
+
+		if i == 0 {
+			break
+		}
+		switch parent := stack[i-1].(type) {
+		case *ast.IfStmt:
+			if parent.Else == node {
+				return node
+			}
+		case *ast.ForStmt:
+			if parent.Post == node {
+				return node
+			}
 		}
 	}
 	return nil
@@ -649,6 +866,11 @@ func innermostDeferredFuncLit(stack []ast.Node) *ast.FuncLit {
 		}
 	}
 	return nil
+}
+
+// containsPos tells if the position is inside the node, which may be nil.
+func containsPos(node ast.Node, pos token.Pos) bool {
+	return node != nil && node.Pos() <= pos && pos < node.End()
 }
 
 func containsNode(outer, inner ast.Node) bool {

@@ -633,3 +633,458 @@ func teeDelegatingWrapper(buf io.Writer) error {
 	_, err = io.ReadAll(resp.Body)
 	return err
 }
+
+// Aliases, conversions and parentheses.
+
+func blankResponseAlias() {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	_ = resp
+}
+
+func blankResponseVar() {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	var _ = resp
+}
+
+func responseAliasNotClosed() int {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	r2 := resp
+	return r2.StatusCode
+}
+
+func responseAliasCycleNotClosed() {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	r2 := resp
+	resp = r2
+}
+
+func responseCopyNotClosed() int {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	r := *resp
+	return r.StatusCode
+}
+
+func convertedNotClosed() {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	_ = any(resp)
+	fmt.Print(any(resp))
+}
+
+func bodyConvertedNotClosed() ([]byte, error) {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	r := io.Reader(resp.Body)
+	return io.ReadAll(r)
+}
+
+func printedWithBuiltin() {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	println(resp)
+	println(resp.Body)
+}
+
+func comparedInSwitch() {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	switch resp {
+	case nil:
+		fmt.Println("no response")
+	}
+}
+
+func parenthesizedReadNotClosed() ([]byte, error) {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	return io.ReadAll((resp.Body))
+}
+
+func parenthesizedNopCloser() {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	(resp).Body = io.NopCloser(nil)
+	defer resp.Body.Close()
+}
+
+func responseAliasClosed() {
+	resp, _ := http.Get("http://example.com/")
+	r2 := resp
+	defer r2.Body.Close()
+}
+
+func responseVarAliasClosed() {
+	resp, _ := http.Get("http://example.com/")
+	var r2 = resp
+	defer r2.Body.Close()
+}
+
+func responseAliasReturned(urls []string) *http.Response {
+	var last *http.Response
+	for _, u := range urls {
+		resp, err := http.Get(u)
+		if err != nil {
+			continue
+		}
+		last = resp
+	}
+	return last
+}
+
+func responseAliasInGlobal() {
+	resp, _ := http.Get("http://example.com/")
+	globalResp = resp
+}
+
+func responseCopyClosed() {
+	resp, _ := http.Get("http://example.com/")
+	r := *resp
+	defer r.Body.Close()
+}
+
+func dereferencedClosed() {
+	resp, _ := http.Get("http://example.com/")
+	defer (*resp).Body.Close()
+}
+
+func convertedClosed() {
+	resp, _ := http.Get("http://example.com/")
+	defer io.Closer(resp.Body).Close()
+}
+
+func convertedPassedToCloser() {
+	resp, _ := http.Get("http://example.com/")
+	defer closeQuietly(io.Closer(resp.Body))
+}
+
+func convertedReturned() any {
+	resp, _ := http.Get("http://example.com/")
+	return any(resp)
+}
+
+func convertedAsserted() {
+	resp, _ := http.Get("http://example.com/")
+	r := io.Reader(resp.Body)
+	if c, ok := r.(io.Closer); ok {
+		defer c.Close()
+	}
+}
+
+func appended(list []any) []any {
+	resp, _ := http.Get("http://example.com/")
+	list = append(list, resp)
+	return list
+}
+
+func parenthesizedClosed() {
+	resp, _ := http.Get("http://example.com/")
+	defer (resp.Body).Close()
+}
+
+func parenthesizedResponseClosed() {
+	resp, _ := http.Get("http://example.com/")
+	defer ((resp).Body.Close)()
+}
+
+func parenthesizedPassedToHelper() {
+	resp, _ := http.Get("http://example.com/")
+	handle((resp))
+}
+
+func parenthesizedWrite(w io.Writer) {
+	resp, _ := http.Get("http://example.com/")
+	_ = (resp.Write)(w) // closes the body
+}
+
+// Named results.
+
+func namedResult(url string) (resp *http.Response, err error) {
+	resp, err = http.Get(url)
+	return
+}
+
+func namedResultAlias(url string) (resp *http.Response, err error) {
+	r, err := http.Get(url)
+	resp = r
+	return
+}
+
+func namedResultBody(url string) (body io.ReadCloser, err error) {
+	r, err := http.Get(url)
+	body = r.Body
+	return
+}
+
+func namedResultNotReturned(url string) (resp *http.Response, err error) {
+	resp, err = http.Get(url) // MATCH /response body must be closed/
+	_ = func() {
+		return // returns from the function literal only
+	}
+	return nil, err
+}
+
+// Reassignments and closures.
+
+func reassignedBeforeClosure() {
+	resp, _ := http.Get("http://example.com/a") // MATCH /response body must be closed/
+	resp, _ = http.Get("http://example.com/b")
+	defer func() {
+		resp.Body.Close()
+	}()
+}
+
+func reassignedInsideClosure() {
+	resp, _ := http.Get("http://example.com/a") // MATCH /response body must be closed/
+	defer func() {
+		resp, _ = http.Get("http://example.com/b")
+		resp.Body.Close()
+	}()
+}
+
+func closedByClosureBeforeReassignment() {
+	resp, _ := http.Get("http://example.com/a")
+	closeBody := func() {
+		resp.Body.Close()
+	}
+	closeBody()
+	resp, _ = http.Get("http://example.com/b")
+	closeBody()
+}
+
+func assignedInBranchesBeforeClosure(cond bool) {
+	var resp *http.Response
+	if cond {
+		resp, _ = http.Get("http://example.com/a")
+	} else {
+		resp, _ = http.Get("http://example.com/b")
+	}
+	defer func() {
+		resp.Body.Close()
+	}()
+}
+
+func retriedBeforeClosure() {
+	resp, err := http.Get("http://example.com/a")
+	if err != nil {
+		resp, _ = http.Get("http://example.com/b")
+	}
+	defer func() {
+		resp.Body.Close()
+	}()
+}
+
+// Replacements of the body in branches.
+
+func replacedInIfClosedInElse(cond bool) {
+	resp, _ := http.Get("http://example.com/")
+	if cond {
+		resp.Body = http.NoBody
+	} else {
+		resp.Body.Close()
+	}
+}
+
+func replacedInCaseClosedInOther(kind int) {
+	resp, _ := http.Get("http://example.com/")
+	switch kind {
+	case 0:
+		resp.Body = http.NoBody
+	default:
+		resp.Body.Close()
+	}
+}
+
+func replacedBeforeEarlyReturn(cond bool) *http.Response {
+	resp, _ := http.Get("http://example.com/")
+	if cond {
+		resp.Body = http.NoBody
+		return nil
+	}
+	return resp
+}
+
+func replacedInBranchWithDeferredClosure(cond bool) {
+	resp, _ := http.Get("http://example.com/")
+	defer func() {
+		resp.Body.Close()
+	}()
+	if cond {
+		resp.Body = http.NoBody
+	}
+}
+
+func replacedAndClosedInBranch(cond bool) {
+	resp, _ := http.Get("http://example.com/") // MATCH /response body must be closed/
+	if cond {
+		resp.Body = http.NoBody
+		resp.Body.Close()
+	}
+}
+
+func assignedAndReplacedInBranch(cond bool) {
+	var resp *http.Response
+	if cond {
+		resp, _ = http.Get("http://example.com/") // MATCH /response body must be closed/
+		resp.Body = http.NoBody
+	}
+	defer resp.Body.Close()
+}
+
+func assignedInElseIf(cond bool) {
+	var resp *http.Response
+	var err error
+	if cond {
+		resp, err = http.Get("http://example.com/a")
+	} else if resp, err = http.Get("http://example.com/b"); err != nil {
+		return
+	}
+	defer resp.Body.Close()
+}
+
+func assignedInForPost() {
+	for resp, err := http.Get("http://example.com/a"); err == nil; resp, err = http.Get("http://example.com/b") {
+		resp.Body.Close()
+	}
+}
+
+// Functions that return a no-op body in some cases only.
+
+func noBodyOrReal(offline bool, req *http.Request) (*http.Response, error) {
+	if offline {
+		return &http.Response{Body: http.NoBody}, nil
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func callerOfNoBodyOrReal(req *http.Request) int {
+	resp, _ := noBodyOrReal(false, req) // MATCH /response body must be closed/
+	return resp.StatusCode
+}
+
+func bufferedOnError(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= http.StatusBadRequest {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	return resp, nil
+}
+
+func callerOfBufferedOnError(req *http.Request) int {
+	resp, _ := bufferedOnError(req) // MATCH /response body must be closed/
+	return resp.StatusCode
+}
+
+func unrelatedNoBody(req *http.Request) (*http.Response, error) {
+	fake := &http.Response{Body: http.NoBody}
+	fmt.Println(fake.Status)
+	return http.DefaultClient.Do(req)
+}
+
+func callerOfUnrelatedNoBody(req *http.Request) int {
+	resp, _ := unrelatedNoBody(req) // MATCH /response body must be closed/
+	return resp.StatusCode
+}
+
+func noBodyInClosureOnly(req *http.Request) (*http.Response, error) {
+	_ = func() *http.Response {
+		return &http.Response{Body: http.NoBody}
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func callerOfNoBodyInClosureOnly(req *http.Request) int {
+	resp, _ := noBodyInClosureOnly(req) // MATCH /response body must be closed/
+	return resp.StatusCode
+}
+
+func nopThenWrapped(req *http.Request) (*http.Response, error) {
+	resp := &http.Response{Body: http.NoBody}
+	real, err := http.DefaultClient.Do(req)
+	resp.Body = real.Body
+	return resp, err
+}
+
+func callerOfNopThenWrapped(req *http.Request) int {
+	resp, _ := nopThenWrapped(req) // MATCH /response body must be closed/
+	return resp.StatusCode
+}
+
+func recursiveResponse(n int) *http.Response {
+	if n > 0 {
+		return recursiveResponse(n - 1)
+	}
+	return globalResp
+}
+
+func callerOfRecursiveResponse() int {
+	resp := recursiveResponse(1) // MATCH /response body must be closed/
+	return resp.StatusCode
+}
+
+// Functions that always return a no-op body.
+
+func nopThenOtherAssignment() *http.Response {
+	resp := new(http.Response)
+	resp.Body = io.NopCloser(&bytes.Buffer{})
+	resp.StatusCode = http.StatusOK
+	return resp
+}
+
+func callerOfNopThenOtherAssignment() int {
+	resp := nopThenOtherAssignment()
+	return resp.StatusCode
+}
+
+func nopInAllBranches(cached bool, req *http.Request) (resp *http.Response, err error) {
+	if cached {
+		resp = &http.Response{Body: http.NoBody}
+	} else {
+		resp, err = http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		resp.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	return
+}
+
+func callerOfNopInAllBranches(req *http.Request) int {
+	resp, _ := nopInAllBranches(true, req)
+	return resp.StatusCode
+}
+
+func nopViaHelper(r io.Reader) (*http.Response, error) {
+	return rawResponse(r)
+}
+
+func callerOfNopViaHelper(r io.Reader) int {
+	resp, _ := nopViaHelper(r)
+	return resp.StatusCode
+}
+
+func nopViaAlias() *http.Response {
+	resp := &http.Response{Body: http.NoBody}
+	out := resp
+	return out
+}
+
+func callerOfNopViaAlias() int {
+	return nopViaAliasStatus(nopViaAlias())
+}
+
+func nopViaAliasStatus(_ any) int {
+	resp := nopViaAlias()
+	return resp.StatusCode
+}
+
+func nopOfParameter(resp *http.Response) *http.Response {
+	resp.Body.Close()
+	resp.Body = http.NoBody
+	return resp
+}
+
+func callerOfNopOfParameter(r *http.Response) int {
+	resp := nopOfParameter(r)
+	return resp.StatusCode
+}
