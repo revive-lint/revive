@@ -3,9 +3,11 @@ package lint
 import (
 	"errors"
 	"fmt"
+	"go/types"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +15,29 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/tools/go/packages"
 )
+
+// exportImporter turns unsupported export data versions into ordinary import errors.
+// A custom lookup resolves canonical paths, so Import is sufficient for go/types.
+type exportImporter struct {
+	types.Importer
+}
+
+var unsupportedExportVersion = regexp.MustCompile(`^cannot decode ".*", export data version [0-9]+ is greater than maximum supported version [0-9]+$`)
+
+func (i exportImporter) Import(path string) (_ *types.Package, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			// go/importer panics when the compiler that produced the export data
+			// uses a newer format. Let go/types continue with partial information.
+			if e, ok := r.(error); ok && unsupportedExportVersion.MatchString(e.Error()) {
+				err = fmt.Errorf("rebuild revive with a newer Go version: %w", e)
+				return
+			}
+			panic(r)
+		}
+	}()
+	return i.Importer.Import(path)
+}
 
 // moduleExports locates compiled export data for imports of the linted packages.
 //
