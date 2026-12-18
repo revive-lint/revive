@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,16 +21,18 @@ type exportImporter struct {
 	types.Importer
 }
 
-var unsupportedExportVersion = regexp.MustCompile(`^cannot decode ".*", export data version [0-9]+ is greater than maximum supported version [0-9]+$`)
-
 func (i exportImporter) Import(path string) (_ *types.Package, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			// go/importer panics when the compiler that produced the export data
-			// uses a newer format. Let go/types continue with partial information.
-			if e, ok := r.(error); ok && unsupportedExportVersion.MatchString(e.Error()) {
-				err = fmt.Errorf("rebuild revive with a newer Go version: %w", e)
-				return
+			// uses a newer format. The internal decoder exposes no error type or
+			// sentinel for this case, so match its message and return the error.
+			if e, ok := r.(error); ok {
+				msg := e.Error()
+				if strings.Contains(msg, "export data version") && strings.Contains(msg, "greater than maximum supported version") {
+					err = e
+					return
+				}
 			}
 			panic(r)
 		}

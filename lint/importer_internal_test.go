@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"errors"
 	"fmt"
 	"go/importer"
 	"go/token"
@@ -21,7 +22,7 @@ func TestExportImporter_UnsupportedVersion(t *testing.T) {
 	}
 	i := exportImporter{importer.ForCompiler(token.NewFileSet(), "gc", lookup)}
 	pkg, err := i.Import("example.com/dependency")
-	if pkg != nil || err == nil || !strings.Contains(err.Error(), "rebuild revive with a newer Go version") {
+	if pkg != nil || err == nil || !strings.Contains(err.Error(), "greater than maximum supported version") {
 		t.Errorf("got package %v, error %v, want an unsupported export version error", pkg, err)
 	}
 }
@@ -29,14 +30,25 @@ func TestExportImporter_UnsupportedVersion(t *testing.T) {
 func TestExportImporter_UnexpectedPanic(t *testing.T) {
 	t.Parallel()
 
-	lookup := func(string) (io.ReadCloser, error) {
-		panic("unexpected importer panic")
+	for _, want := range []any{
+		"unexpected importer panic",
+		errors.New("unexpected importer error"),
+		errors.New("invalid export data version"),
+		errors.New("value is greater than maximum supported version"),
+	} {
+		t.Run(fmt.Sprint(want), func(t *testing.T) {
+			t.Parallel()
+
+			lookup := func(string) (io.ReadCloser, error) {
+				panic(want)
+			}
+			i := exportImporter{importer.ForCompiler(token.NewFileSet(), "gc", lookup)}
+			defer func() {
+				if r := recover(); r != want {
+					t.Errorf("got panic %v, want %v", r, want)
+				}
+			}()
+			_, _ = i.Import("example.com/dependency")
+		})
 	}
-	i := exportImporter{importer.ForCompiler(token.NewFileSet(), "gc", lookup)}
-	defer func() {
-		if r := recover(); r != "unexpected importer panic" {
-			t.Errorf("got panic %v, want unexpected importer panic", r)
-		}
-	}()
-	_, _ = i.Import("example.com/dependency")
 }
