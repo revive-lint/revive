@@ -11,6 +11,10 @@ func TestRedundantVarDecl(t *testing.T) {
 	testRule(t, "redundant_var_decl", &rule.RedundantVarDeclRule{})
 }
 
+func TestRedundantVarDeclInference(t *testing.T) {
+	testRule(t, "redundant_var_decl_inference", &rule.RedundantVarDeclRule{})
+}
+
 func TestRedundantVarDeclRealWorld(t *testing.T) {
 	testRule(t, "redundant_var_decl_real_world", &rule.RedundantVarDeclRule{})
 }

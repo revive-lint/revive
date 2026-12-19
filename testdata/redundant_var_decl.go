@@ -44,7 +44,7 @@ func nonErrorType() int {
 
 func groupedDecl() (int, error) {
 	var (
-		err error // MATCH /redundant declaration of "err": it is redeclared by := on line 50; remove the var declaration/
+		err error // MATCH /redundant declaration of "err": it is redeclared by := on line 50; remove "err" from the var declaration/
 		n   int
 	)
 	insts, err := call()
@@ -54,7 +54,7 @@ func groupedDecl() (int, error) {
 }
 
 func multipleNames() (int, int) {
-	var a, b int // MATCH /redundant declaration of "a": it is redeclared by := on line 59; remove the var declaration/
+	var a, b int // MATCH /redundant declaration of "a": it is redeclared by := on line 59; remove "a" from the var declaration/
 	b = 1
 	a, c := 2, 3
 	return a + b, c

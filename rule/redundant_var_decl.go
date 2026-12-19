@@ -170,7 +170,8 @@ func (w lintRedundantVarDecl) checkStmts(stmts []ast.Stmt) {
 			}
 
 			for _, name := range valueSpec.Names {
-				w.checkName(name, genDecl.Specs[j+1:], stmts[i+1:])
+				isOnlyName := len(genDecl.Specs) == 1 && len(valueSpec.Names) == 1
+				w.checkName(name, isOnlyName, genDecl.Specs[j+1:], stmts[i+1:])
 			}
 		}
 	}
@@ -178,13 +179,14 @@ func (w lintRedundantVarDecl) checkStmts(stmts []ast.Stmt) {
 
 // checkName reports name if the first statement referring to it is a short variable declaration
 // that redeclares it with the very same type.
-func (w lintRedundantVarDecl) checkName(name *ast.Ident, laterSpecs []ast.Spec, laterStmts []ast.Stmt) {
+// isOnlyName tells whether the var declaration declares nothing but name.
+func (w lintRedundantVarDecl) checkName(name *ast.Ident, isOnlyName bool, laterSpecs []ast.Spec, laterStmts []ast.Stmt) {
 	if name.Name == "_" {
 		return
 	}
 
 	obj, ok := w.info.Defs[name].(*types.Var)
-	if !ok || !isValidType(obj.Type()) || !w.isSelectedType(obj.Type()) {
+	if !ok || !isResolvedType(obj.Type()) || !w.isSelectedType(obj.Type()) {
 		return
 	}
 
@@ -218,17 +220,21 @@ func (w lintRedundantVarDecl) checkName(name *ast.Ident, laterSpecs []ast.Spec, 
 		}
 
 		inferred := w.inferredType(assign, idx)
-		if inferred == nil || !isValidType(inferred) || !types.Identical(obj.Type(), inferred) {
+		if !isResolvedType(inferred) || !types.Identical(obj.Type(), inferred) {
 			return
 		}
 
+		fix := "remove the var declaration"
+		if !isOnlyName {
+			fix = fmt.Sprintf("remove %q from the var declaration", name.Name)
+		}
 		w.onFailure(lint.Failure{
 			Confidence: 1,
 			Node:       name,
 			Category:   lint.FailureCategoryStyle,
 			Failure: fmt.Sprintf(
-				"redundant declaration of %q: it is redeclared by := on line %d; remove the var declaration",
-				name.Name, w.file.ToPosition(assign.Pos()).Line,
+				"redundant declaration of %q: it is redeclared by := on line %d; %s",
+				name.Name, w.file.ToPosition(assign.Pos()).Line, fix,
 			),
 		})
 		return
@@ -292,43 +298,232 @@ func (w lintRedundantVarDecl) inferredType(assign *ast.AssignStmt, idx int) type
 	}
 }
 
-// standaloneType returns the default type of expr evaluated outside of its assignment context.
-// The type recorded by the type checker is not enough: in an assignment, untyped values
-// (constants, comparisons, nil) are recorded with the type of the variable they are assigned to.
+// standaloneType returns the type a variable initialized with expr would get in a short variable declaration,
+// or nil if it is unknown or expr cannot be used without the type of the variable it is assigned to.
 func (w lintRedundantVarDecl) standaloneType(expr ast.Expr) types.Type {
-	if containsFuncLit(expr) {
-		// Re-checking a function literal would add scopes to the shared package scope tree,
-		// and the type of a function literal is never untyped anyway.
-		return w.info.TypeOf(expr)
-	}
-
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
-	// The file set is only used to format error positions.
-	err := types.CheckExpr(token.NewFileSet(), w.file.Pkg.TypesPkg(), expr.Pos(), expr, info)
-	if err != nil {
-		return nil
-	}
-
-	t := info.TypeOf(expr)
-	if t == nil {
+	t := w.contextFreeType(expr)
+	if t == nil || t == types.Typ[types.UntypedNil] {
 		return nil
 	}
 	return types.Default(t)
 }
 
-func containsFuncLit(expr ast.Expr) bool {
-	found := false
-	ast.Inspect(expr, func(n ast.Node) bool {
-		if _, ok := n.(*ast.FuncLit); ok {
-			found = true
+// contextFreeType returns the type of expr, possibly untyped, evaluated outside of its assignment context.
+// The type recorded by the type checker is not enough: in an assignment, untyped values
+// (constants, comparisons, nil) are recorded with the type of the variable they are assigned to.
+// The expression is not type-checked again, because that may modify the package scope shared by all files.
+func (w lintRedundantVarDecl) contextFreeType(expr ast.Expr) types.Type {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.BasicLit:
+		return untypedLiteralType(e.Kind)
+	case *ast.Ident:
+		return w.objectType(e)
+	case *ast.SelectorExpr:
+		if _, ok := w.info.Selections[e]; !ok {
+			return w.objectType(e.Sel) // qualified identifier
 		}
-		return !found
-	})
-	return found
+	case *ast.UnaryExpr:
+		switch e.Op {
+		case token.ADD, token.SUB, token.XOR, token.NOT:
+			return w.contextFreeType(e.X)
+		}
+	case *ast.BinaryExpr:
+		return w.binaryExprType(e)
+	case *ast.CallExpr:
+		if w.isUntypedBuiltinCall(e) {
+			return nil
+		}
+	case *ast.IndexExpr:
+		if w.isGenericFunc(e.X) {
+			return nil
+		}
+	case *ast.IndexListExpr:
+		if w.isGenericFunc(e.X) {
+			return nil
+		}
+	}
+
+	t := w.info.TypeOf(expr)
+	if tuple, ok := t.(*types.Tuple); ok {
+		// Comma-ok expressions are recorded as a tuple of the value and a boolean.
+		if tuple.Len() == 0 {
+			return nil
+		}
+		return tuple.At(0).Type()
+	}
+	return t
 }
 
-func isValidType(t types.Type) bool {
-	return t != nil && t != types.Typ[types.Invalid]
+// objectType returns the type of the object id refers to.
+func (w lintRedundantVarDecl) objectType(id *ast.Ident) types.Type {
+	obj := w.info.Uses[id]
+	if obj == nil || w.isGenericFunc(id) {
+		return nil
+	}
+	return obj.Type()
+}
+
+func (w lintRedundantVarDecl) binaryExprType(expr *ast.BinaryExpr) types.Type {
+	switch expr.Op {
+	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+		return types.Typ[types.UntypedBool]
+	case token.SHL, token.SHR:
+		t := w.contextFreeType(expr.X)
+		if isUntyped(t) && t != types.Typ[types.UntypedInt] {
+			return nil // the result depends on whether the shift is constant
+		}
+		return t
+	}
+
+	x, y := w.contextFreeType(expr.X), w.contextFreeType(expr.Y)
+	if x == nil || y == nil {
+		return nil
+	}
+	xBasic, ok := x.(*types.Basic)
+	if !ok || !isUntyped(x) {
+		return x
+	}
+	yBasic, ok := y.(*types.Basic)
+	if !ok || !isUntyped(y) {
+		return y
+	}
+
+	// The result has the kind of the operand that appears later in the list: integer, rune, floating-point, complex.
+	// The untyped kinds are declared in that order.
+	if xBasic.Kind() > yBasic.Kind() {
+		return x
+	}
+	return y
+}
+
+// isUntypedBuiltinCall reports whether call is a call to a built-in function
+// that returns an untyped constant when all its arguments are untyped.
+func (w lintRedundantVarDecl) isUntypedBuiltinCall(call *ast.CallExpr) bool {
+	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if _, ok := w.info.Uses[id].(*types.Builtin); !ok {
+		return false
+	}
+
+	switch id.Name {
+	case "complex", "imag", "max", "min", "real":
+		for _, arg := range call.Args {
+			if t := w.contextFreeType(arg); t != nil && !isUntyped(t) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// isGenericFunc reports whether expr names a generic function.
+// Its type arguments may be inferred from the type of the variable it is assigned to.
+func (w lintRedundantVarDecl) isGenericFunc(expr ast.Expr) bool {
+	var id *ast.Ident
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		id = e
+	case *ast.SelectorExpr:
+		id = e.Sel
+	default:
+		return false
+	}
+
+	fn, ok := w.info.Uses[id].(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	return ok && sig.TypeParams().Len() > 0
+}
+
+func isUntyped(t types.Type) bool {
+	basic, ok := t.(*types.Basic)
+	return ok && basic.Info()&types.IsUntyped != 0
+}
+
+func untypedLiteralType(kind token.Token) types.Type {
+	switch kind {
+	case token.INT:
+		return types.Typ[types.UntypedInt]
+	case token.FLOAT:
+		return types.Typ[types.UntypedFloat]
+	case token.IMAG:
+		return types.Typ[types.UntypedComplex]
+	case token.CHAR:
+		return types.Typ[types.UntypedRune]
+	case token.STRING:
+		return types.Typ[types.UntypedString]
+	default:
+		return nil
+	}
+}
+
+// isResolvedType reports whether t is known and does not contain types the type checker failed to resolve.
+// Two types with unresolved parts may be reported as identical even if they differ.
+func isResolvedType(t types.Type) bool {
+	return t != nil && !containsInvalidType(t, map[types.Type]bool{})
+}
+
+func containsInvalidType(t types.Type, seen map[types.Type]bool) bool {
+	t = types.Unalias(t)
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+
+	switch t := t.(type) {
+	case *types.Basic:
+		return t.Kind() == types.Invalid
+	case *types.Pointer:
+		return containsInvalidType(t.Elem(), seen)
+	case *types.Slice:
+		return containsInvalidType(t.Elem(), seen)
+	case *types.Array:
+		return containsInvalidType(t.Elem(), seen)
+	case *types.Chan:
+		return containsInvalidType(t.Elem(), seen)
+	case *types.Map:
+		return containsInvalidType(t.Key(), seen) || containsInvalidType(t.Elem(), seen)
+	case *types.Signature:
+		return containsInvalidType(t.Params(), seen) || containsInvalidType(t.Results(), seen)
+	case *types.Tuple:
+		for v := range t.Variables() {
+			if containsInvalidType(v.Type(), seen) {
+				return true
+			}
+		}
+	case *types.Struct:
+		for field := range t.Fields() {
+			if containsInvalidType(field.Type(), seen) {
+				return true
+			}
+		}
+	case *types.Named:
+		// Named types are compared by name, so only the type arguments matter.
+		for arg := range t.TypeArgs().Types() {
+			if containsInvalidType(arg, seen) {
+				return true
+			}
+		}
+	case *types.Interface:
+		for method := range t.ExplicitMethods() {
+			if containsInvalidType(method.Type(), seen) {
+				return true
+			}
+		}
+		for embedded := range t.EmbeddedTypes() {
+			// Interfaces are compared by method sets, so the content of embedded named interfaces matters too.
+			if containsInvalidType(embedded, seen) || containsInvalidType(embedded.Underlying(), seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func containsGoto(body *ast.BlockStmt) bool {

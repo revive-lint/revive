@@ -2199,6 +2199,19 @@ A declaration is reported only when removing it is safe:
   (e.g. `var err error` followed by `x, err := f()` where `f` returns `*MyError` is not reported);
 - the function does not contain a `goto`.
 
+_Configuration_:
+
+- `only-types`: (list of strings) check only variables of these types; by default, variables of all types are checked.
+  Write types as in Go source, qualified with the package name (`error`, `[]byte`, `io.Reader`, `*os.File`, `mypkg.MyError`)
+  or with the full package path (`github.com/user/repo/mypkg.MyError`).
+
+Configuration example:
+
+```toml
+[rule.redundant-var-decl]
+arguments = [{ only-types = ["error"] }]
+```
+
 ### Examples (redundant-var-decl)
 
 Before (violation):
@@ -2225,22 +2238,6 @@ func disassemble(start, end uint64) ([]Inst, error) {
 	return insts, nil
 }
 ```
-
-_Configuration_:
-
-- `only-types`: (list of strings) check only variables of these types; by default, variables of all types are checked.
-  Write types as in Go source, qualified with the package name (`error`, `[]byte`, `io.Reader`, `*os.File`, `mypkg.MyError`)
-  or with the full package path (`github.com/user/repo/mypkg.MyError`).
-
-Configuration example:
-
-```toml
-[rule.redundant-var-decl]
-arguments = [{ only-types = ["error"] }]
-```
-
-_Note_: revive resolves types of the standard library imports only, so a declaration redeclared by a call
-to a function from any other package (another package of the project or a dependency) is not reported.
 
 ## string-format
 
