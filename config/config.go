@@ -127,6 +127,7 @@ var allRules = append([]lint.Rule{
 	&rule.MultilineIfInitRule{},
 	&rule.MarshalReceiverRule{},
 	&rule.UseNewRule{},
+	&rule.RedundantVarDeclRule{},
 }, defaultRules...)
 
 // AllRules returns a copy of the list of all rules registered in revive.
