@@ -409,15 +409,17 @@ func (w lintRedundantVarDecl) isUntypedBuiltinCall(call *ast.CallExpr) bool {
 
 	switch id.Name {
 	case "complex", "imag", "max", "min", "real":
-		for _, arg := range call.Args {
-			if t := w.contextFreeType(arg); t != nil && !isUntyped(t) {
-				return false
-			}
-		}
-		return true
+		// may return an untyped constant
 	default:
 		return false
 	}
+
+	for _, arg := range call.Args {
+		if t := w.contextFreeType(arg); t != nil && !isUntyped(t) {
+			return false
+		}
+	}
+	return true
 }
 
 // isGenericFunc reports whether expr names a generic function.
