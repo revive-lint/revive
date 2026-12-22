@@ -2185,7 +2185,9 @@ _Note_: This rule is irrelevant for Go 1.14-.
 
 _Go version_: 1.0.
 
-_Revive version_: Unreleased.
+_Revive version_: [v1.18.0](https://github.com/revive-lint/revive/releases/tag/v1.18.0).
+
+**_Typed_**
 
 _Description_: This rule warns on `var` declarations without an initial value that are made redundant
 by a later short variable declaration (`:=`) in the same block that redeclares the variable.
