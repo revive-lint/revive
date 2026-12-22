@@ -173,7 +173,7 @@ func (p *Package) importer() types.Importer {
 	if p.exports == nil {
 		return importer.Default()
 	}
-	return importer.ForCompiler(p.fset, "gc", p.exports.lookup)
+	return exportImporter{importer.ForCompiler(p.fset, "gc", p.exports.lookup)}
 }
 
 // TypeOf returns the type of expression.
