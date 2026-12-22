@@ -132,3 +132,23 @@ func simplifyPrintVet() {
 	fmt.Printf("%s\n", "text\n")
 	fmt.Printf("%s", "text\n") // MATCH /replace fmt.Printf("%s", ...) by fmt.Print(...)/
 }
+
+func simplifyPrintFormatOnly(s string, alias simplifyPrintAlias) {
+	const text, percent = "text", "100%%"
+
+	_ = fmt.Sprintf(s)          // MATCH /replace fmt.Sprintf(...) by its argument, it is already a string/
+	_ = fmt.Sprintf(alias)      // MATCH /replace fmt.Sprintf(...) by its argument, it is already a string/
+	_ = fmt.Sprintf(text)       // MATCH /replace fmt.Sprintf(...) by its argument, it is already a string/
+	_ = fmt.Sprintf(s + "text") // MATCH /replace fmt.Sprintf(...) by its argument, it is already a string/
+
+	_ = fmt.Sprintf("text") // reported by unnecessary-format
+	_ = fmt.Sprintf(percent)
+	_ = fmt.Sprintf(undefinedSimplifyPrint)
+	fmt.Printf(s)
+	fmt.Fprintf(os.Stderr, s)
+}
+
+func simplifyPrintConcatDisabled(s string) {
+	_ = fmt.Sprintf("text %s", s)
+	_ = fmt.Sprintf("%s text", s)
+}

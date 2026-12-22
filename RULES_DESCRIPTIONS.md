@@ -2257,12 +2257,25 @@ that have a simpler equivalent:
 - printing just a newline, e.g. `fmt.Print("\n")`, can be replaced by `fmt.Println()`;
 - formatting a single value with just `%s` or `%v`, optionally followed by a newline, can be replaced by
   `fmt.Print` or `fmt.Println`;
-- `fmt.Sprint` and `fmt.Sprintf` of a single `string` can be replaced by the string itself.
+- `fmt.Sprint` and `fmt.Sprintf` of a single `string` can be replaced by the string itself;
+- optionally, `fmt.Sprintf` of a text with a single `string` at its start or end can be replaced by a concatenation.
 
 The verb `%s` is reported only for strings, errors and types implementing `fmt.Stringer`,
 because `fmt.Print` may format values of other types (e.g. `[]byte`) differently.
 
-_Configuration_: N/A
+A `string` variable used as the format, e.g. `fmt.Sprintf(name)`, is reported too.
+The result differs if the string contains `%`, which `fmt.Sprintf` interprets as a formatting directive.
+
+_Configuration_:
+
+- `concat`: (bool) suggest a concatenation instead of e.g. `fmt.Sprintf("Hello, %s", name)`; by default, it is `false`.
+
+Configuration example:
+
+```toml
+[rule.simplify-print]
+arguments = [{ concat = true }]
+```
 
 ### Examples (simplify-print)
 
@@ -2282,6 +2295,20 @@ fmt.Println()
 fmt.Print(name)
 fmt.Fprintln(os.Stderr, err)
 greeting := name
+```
+
+With `concat = true`:
+
+Before (violation):
+
+```go
+greeting := fmt.Sprintf("Hello, %s", name)
+```
+
+After (fixed):
+
+```go
+greeting := "Hello, " + name
 ```
 
 ## string-format

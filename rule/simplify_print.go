@@ -13,15 +13,50 @@ import (
 )
 
 // SimplifyPrintRule spots calls to printing functions of the [fmt] package that have a simpler equivalent.
-type SimplifyPrintRule struct{}
+type SimplifyPrintRule struct {
+	// concat enables suggesting string concatenation instead of [fmt.Sprintf].
+	concat bool
+}
+
+var _ lint.ConfigurableRule = (*SimplifyPrintRule)(nil)
+
+// Configure validates the rule configuration, and configures the rule accordingly.
+//
+// Configuration implements the [lint.ConfigurableRule] interface.
+func (r *SimplifyPrintRule) Configure(arguments lint.Arguments) error {
+	r.concat = false
+
+	if len(arguments) == 0 {
+		return nil
+	}
+
+	args, ok := arguments[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("invalid argument to the simplify-print rule. Expecting a k,v map, got %T", arguments[0])
+	}
+
+	for k, v := range args {
+		if !isRuleOption(k, "concat") {
+			return fmt.Errorf("invalid argument to the simplify-print rule: unknown option %q", k)
+		}
+
+		concat, ok := v.(bool)
+		if !ok {
+			return fmt.Errorf("invalid argument to the simplify-print rule, bool expected for %q. Got '%v' (%T)", k, v, v)
+		}
+		r.concat = concat
+	}
+
+	return nil
+}
 
 // Apply applies the rule to given file.
-func (*SimplifyPrintRule) Apply(file *lint.File, _ lint.Arguments) []lint.Failure {
+func (r *SimplifyPrintRule) Apply(file *lint.File, _ lint.Arguments) []lint.Failure {
 	// On error the type information is partial, which is enough to check the calls whose types are known.
 	file.Pkg.TypeCheck() //nolint:errcheck,gosec // G104: Errors unhandled
 
 	var failures []lint.Failure
-	w := newLintSimplifyPrint(file.Pkg)
+	w := newLintSimplifyPrint(file.Pkg, r.concat)
 	ast.Inspect(file.AST, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
@@ -65,10 +100,11 @@ type lintSimplifyPrint struct {
 	info *types.Info
 	// stringer and formatter are the interfaces of the fmt package, nil if its type information is not available.
 	stringer, formatter *types.Interface
+	concat              bool
 }
 
-func newLintSimplifyPrint(pkg *lint.Package) lintSimplifyPrint {
-	w := lintSimplifyPrint{info: pkg.TypesInfo()}
+func newLintSimplifyPrint(pkg *lint.Package, concat bool) lintSimplifyPrint {
+	w := lintSimplifyPrint{info: pkg.TypesInfo(), concat: concat}
 	for _, imported := range pkg.TypesPkg().Imports() {
 		if imported.Path() == "fmt" {
 			w.stringer = lookupInterface(imported, "Stringer")
@@ -116,7 +152,7 @@ func (w lintSimplifyPrint) check(call *ast.CallExpr) *lint.Failure {
 	}
 }
 
-// checkSingleArg checks calls that print just a newline, and calls to [fmt.Sprint] with a string.
+// checkSingleArg checks calls that print just a newline, and calls to [fmt.Sprint] and [fmt.Sprintf] with a string.
 func (w lintSimplifyPrint) checkSingleArg(name string, fn printFunc, writer string, arg ast.Expr) *lint.Failure {
 	if fn.family == "Sprint" && !fn.hasFormat {
 		if !w.isString(arg) {
@@ -125,7 +161,11 @@ func (w lintSimplifyPrint) checkSingleArg(name string, fn printFunc, writer stri
 		return newPrintFailure(1, printCall(name, writer, "..."), "its argument, it is already a string")
 	}
 
-	if text, ok := stringLiteral(arg); !ok || text != "\n" {
+	text, ok := stringLiteral(arg)
+	if !ok && fn.family == "Sprint" {
+		return w.checkFormatOnly(name, writer, arg)
+	}
+	if text != "\n" {
 		return nil
 	}
 
@@ -134,6 +174,23 @@ func (w lintSimplifyPrint) checkSingleArg(name string, fn printFunc, writer stri
 		return newPrintFailure(1, original, `"\n"`)
 	}
 	return newPrintFailure(1, original, printCall(fn.family+"ln", writer))
+}
+
+// checkFormatOnly checks calls to [fmt.Sprintf] with just a format that is not a literal.
+// Literals are left to the rule unnecessary-format.
+func (w lintSimplifyPrint) checkFormatOnly(name, writer string, format ast.Expr) *lint.Failure {
+	if !w.isString(format) {
+		return nil
+	}
+
+	confidence := 0.8 // the result differs if the string contains "%"
+	if value := w.info.Types[format].Value; value != nil {
+		if strings.Contains(constant.StringVal(value), "%") {
+			return nil
+		}
+		confidence = 1
+	}
+	return newPrintFailure(confidence, printCall(name, writer, "..."), "its argument, it is already a string")
 }
 
 // checkFormat checks calls that format a single argument, with or without a newline after it.
@@ -153,7 +210,14 @@ func (w lintSimplifyPrint) checkFormat(name string, fn printFunc, writer string,
 			return nil
 		}
 	default:
-		return nil
+		if !w.concat || fn.family != "Sprint" || !w.isString(arg) {
+			return nil
+		}
+		concatenation, ok := formatToConcatenation(format)
+		if !ok {
+			return nil
+		}
+		return newPrintFailure(1, printCall(name, writer, strconv.Quote(format), "..."), concatenation)
 	}
 
 	original := printCall(name, writer, strconv.Quote(format), "...")
@@ -170,6 +234,30 @@ func (w lintSimplifyPrint) checkFormat(name string, fn printFunc, writer string,
 		replacement += "ln"
 	}
 	return newPrintFailure(confidence, original, printCall(replacement, writer, "..."))
+}
+
+// formatToConcatenation returns the string concatenation equivalent to the format,
+// or false if the format is not a text with a single %s or %v at its start or end.
+func formatToConcatenation(format string) (string, bool) {
+	for _, verb := range []string{"%s", "%v"} {
+		if before, ok := strings.CutSuffix(format, verb); ok && !hasDirective(before) {
+			return quoteFormatText(before) + " + ...", true
+		}
+		if after, ok := strings.CutPrefix(format, verb); ok && !hasDirective(after) {
+			return "... + " + quoteFormatText(after), true
+		}
+	}
+	return "", false
+}
+
+// hasDirective returns true if the format contains a "%" that is not escaped as "%%".
+func hasDirective(format string) bool {
+	return strings.Contains(strings.ReplaceAll(format, "%%", ""), "%")
+}
+
+// quoteFormatText returns the Go string literal of the text printed by a format without directives.
+func quoteFormatText(format string) string {
+	return strconv.Quote(strings.ReplaceAll(format, "%%", "%"))
 }
 
 // fmtFuncName returns the name of the selected function of the standard fmt package, or an empty string for others.
