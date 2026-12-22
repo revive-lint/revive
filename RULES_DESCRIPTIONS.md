@@ -81,6 +81,7 @@ List of all available rules.
 - [redundant-import-alias](#redundant-import-alias)
 - [redundant-test-main-exit](#redundant-test-main-exit)
 - [redundant-var-decl](#redundant-var-decl)
+- [simplify-print](#simplify-print)
 - [string-format](#string-format)
 - [string-of-int](#string-of-int)
 - [struct-tag](#struct-tag)
@@ -2240,6 +2241,47 @@ func disassemble(start, end uint64) ([]Inst, error) {
 	}
 	return insts, nil
 }
+```
+
+## simplify-print
+
+_Go version_: 1.0.
+
+_Revive version_: Unreleased.
+
+**_Typed_**
+
+_Description_: This rule spots calls to `fmt.Print`, `fmt.Printf` and their `Fprint` and `Sprint` variants
+that have a simpler equivalent:
+
+- printing just a newline, e.g. `fmt.Print("\n")`, can be replaced by `fmt.Println()`;
+- formatting a single value with just `%s` or `%v`, optionally followed by a newline, can be replaced by
+  `fmt.Print` or `fmt.Println`;
+- `fmt.Sprint` and `fmt.Sprintf` of a single `string` can be replaced by the string itself.
+
+The verb `%s` is reported only for strings, errors and types implementing `fmt.Stringer`,
+because `fmt.Print` may format values of other types (e.g. `[]byte`) differently.
+
+_Configuration_: N/A
+
+### Examples (simplify-print)
+
+Before (violation):
+
+```go
+fmt.Printf("\n")
+fmt.Printf("%s", name)
+fmt.Fprintf(os.Stderr, "%v\n", err)
+greeting := fmt.Sprintf("%s", name)
+```
+
+After (fixed):
+
+```go
+fmt.Println()
+fmt.Print(name)
+fmt.Fprintln(os.Stderr, err)
+greeting := name
 ```
 
 ## string-format
