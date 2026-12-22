@@ -30,6 +30,7 @@ List of all available rules.
 - [early-return](#early-return)
 - [empty-block](#empty-block)
 - [empty-lines](#empty-lines)
+- [empty-switch-cases](#empty-switch-cases)
 - [epoch-naming](#epoch-naming)
 - [enforce-map-style](#enforce-map-style)
 - [enforce-repeated-arg-type-style](#enforce-repeated-arg-type-style)
@@ -706,6 +707,67 @@ _Description_: Sometimes `gofmt` is not enough to enforce a common formatting of
 this rule warns when there are heading or trailing newlines in code blocks.
 
 _Configuration_: N/A
+
+## empty-switch-cases
+
+_Go version_: 1.0.
+
+_Revive version_: Unreleased.
+
+_Description_: In Go, a `case` clause does not fall through to the next one. Developers used to C, Java, or JavaScript
+may write an empty `case` expecting it to share the code of the following one, so that code silently does nothing.
+The rule reports an empty `case` clause (without statements or comments) that is followed by a non-empty `case` clause,
+in expression and type switches.
+A run of empty clauses is reported once, on its first clause. A comment also covers the empty clauses right before it.
+
+An empty clause followed by `default` is not reported: falling through to `default` would behave as if the empty case
+were omitted, so `case x: default: return err` is a deliberate way to ignore `x`.
+Tagless switches (`switch { ... }`) are not checked by default because an empty case there is usually a deliberate guard
+whose order matters. `select` statements are never checked.
+
+The rule never suggests removing the empty case: its expressions may have side effects, and it stops later cases from
+matching. Merging the cases (`case f(a), f(b):`) keeps the evaluation order, left to right and stopping at the first match.
+
+_Configuration_: (optional) single map of options (`map[string]any`), provided as the single configuration argument in the rule's arguments array.
+
+- `check-tagless-switch`: (bool) If `true`, also check tagless switches. Default: `false`.
+
+```toml
+[rule.empty-switch-cases]
+arguments = [{ check-tagless-switch = true }]
+```
+
+### Examples (empty-switch-cases)
+
+Before (violation):
+
+```go
+switch a {
+case 1:
+case 2:
+	foo()
+}
+```
+
+After (fixed):
+
+```go
+switch a {
+case 1, 2:
+	foo()
+}
+```
+
+or, if the empty case is intentional:
+
+```go
+switch a {
+case 1:
+	// nothing to do for 1
+case 2:
+	foo()
+}
+```
 
 ## epoch-naming
 

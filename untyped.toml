@@ -24,6 +24,7 @@
 [rule.early-return]
 [rule.empty-block]
 [rule.empty-lines]
+[rule.empty-switch-cases]
 [rule.enforce-map-style]
 [rule.enforce-repeated-arg-type-style]
 [rule.enforce-slice-style]
