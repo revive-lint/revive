@@ -127,6 +127,7 @@ var allRules = append([]lint.Rule{
 	&rule.MultilineIfInitRule{},
 	&rule.MarshalReceiverRule{},
 	&rule.UseNewRule{},
+	&rule.RedundantVarDeclRule{},
 	&rule.UnclosedHTTPBodyRule{},
 }, defaultRules...)
 

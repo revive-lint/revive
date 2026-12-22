@@ -749,7 +749,11 @@ func isReturnOfNamedResult(stack []ast.Node, obj types.Object) bool {
 
 // argParamType returns the type of the parameter that receives the argument, or nil if it cannot be determined.
 func argParamType(info *types.Info, call *ast.CallExpr, arg ast.Node) types.Type {
-	sig, ok := types.Unalias(info.TypeOf(call.Fun)).(*types.Signature)
+	funType := info.TypeOf(call.Fun)
+	if funType == nil {
+		return nil
+	}
+	sig, ok := funType.Underlying().(*types.Signature)
 	if !ok {
 		return nil
 	}
