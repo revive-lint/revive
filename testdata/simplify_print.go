@@ -41,6 +41,7 @@ func simplifyPrintNewline() {
 	fmt.Print()
 	fmt.Print("\n\n")
 	fmt.Print("text\n")
+	fmt.Print("text\n\n") // fmt.Println("text\n") is reported by go vet
 	fmt.Print("text", "\n")
 	fmt.Fprint(os.Stderr)
 }
