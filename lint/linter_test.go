@@ -5,8 +5,11 @@ import (
 	"go/ast"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mgechev/revive/lint"
 )
@@ -159,5 +162,55 @@ func TestLint_splitsFilesByPackageName(t *testing.T) {
 				t.Fatalf("run %d: file %s got %q, want %q", run, name, got[name], wantMsg)
 			}
 		}
+	}
+}
+
+// concurrencyRule records the highest number of files linted at the same time.
+type concurrencyRule struct {
+	running, highest atomic.Int64
+}
+
+func (*concurrencyRule) Name() string { return "concurrency" }
+
+func (r *concurrencyRule) Apply(file *lint.File, _ lint.Arguments) []lint.Failure {
+	running := r.running.Add(1)
+	defer r.running.Add(-1)
+
+	for highest := r.highest.Load(); running > highest; highest = r.highest.Load() {
+		if r.highest.CompareAndSwap(highest, running) {
+			break
+		}
+	}
+	time.Sleep(time.Millisecond) // let the other packages start
+	return []lint.Failure{{Confidence: 1, Failure: file.Name}}
+}
+
+func TestLint_limitsConcurrentPackages(t *testing.T) {
+	limit := runtime.GOMAXPROCS(0)
+	// One file per package, so the number of running files is the number of running packages.
+	packages := make([][]string, 10*limit)
+	for i := range packages {
+		packages[i] = []string{fmt.Sprintf("file%d.go", i)}
+	}
+
+	l := lint.New(func(string) ([]byte, error) {
+		return []byte("package foo\n"), nil
+	}, 0)
+	rule := &concurrencyRule{}
+	// Lint must return before the failures are consumed, even with more packages than the limit.
+	failures, err := l.Lint(packages, []lint.Rule{rule}, lint.Config{})
+	if err != nil {
+		t.Fatal("unexpected error from linting:", err)
+	}
+
+	got := 0
+	for range failures {
+		got++
+	}
+	if got != len(packages) {
+		t.Errorf("got %d failures, want %d", got, len(packages))
+	}
+	if highest := rule.highest.Load(); highest > int64(limit) {
+		t.Errorf("got %d packages linted at the same time, want at most %d", highest, limit)
 	}
 }

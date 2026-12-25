@@ -23,12 +23,12 @@ import (
 type Package struct {
 	fset *token.FileSet
 
-	mu        sync.RWMutex
-	files     map[string]*File
-	goVersion *goversion.Version
-	exports   *moduleExports
-	typesPkg  *types.Package
-	typesInfo *types.Info
+	mu          sync.RWMutex
+	files       map[string]*File
+	goVersion   *goversion.Version
+	pkgImporter *packageImporter
+	typesPkg    *types.Package
+	typesInfo   *types.Info
 	// sortable is the set of types in the package that implement sort.Interface.
 	sortable map[string]bool
 	// main is whether this is a "main" package.
@@ -170,10 +170,10 @@ func (p *Package) TypeCheck() error {
 }
 
 func (p *Package) importer() types.Importer {
-	if p.exports == nil {
+	if p.pkgImporter == nil {
 		return importer.Default()
 	}
-	return exportImporter{importer.ForCompiler(p.fset, "gc", p.exports.lookup)}
+	return p.pkgImporter
 }
 
 // TypeOf returns the type of expression.

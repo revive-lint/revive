@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -133,19 +134,24 @@ func (l *Linter) Lint(packages [][]string, ruleSet []Rule, config Config) (<-cha
 	}
 
 	doneLint := timing.Track(l.logger, "lint")
-	var wg errgroup.Group
-	for n := range packages {
-		wg.Go(func() error {
-			pkg := packages[n]
-			gover := perPkgVersions[n]
-			if err := l.lintPackage(pkg, gover, resolvers[n], ruleSet, config, failures); err != nil {
-				return fmt.Errorf("error during linting: %w", err)
-			}
-			return nil
-		})
-	}
-
+	// Launch the packages in the background: once the limit is reached wg.Go blocks
+	// until the caller, which needs the returned channel, consumes the failures.
 	go func() {
+		var wg errgroup.Group
+		// Each package in progress holds its syntax trees and type information.
+		// More packages than CPUs would increase the peak memory without linting faster.
+		wg.SetLimit(runtime.GOMAXPROCS(0))
+		for n := range packages {
+			wg.Go(func() error {
+				pkg := packages[n]
+				gover := perPkgVersions[n]
+				if err := l.lintPackage(pkg, gover, resolvers[n], ruleSet, config, failures); err != nil {
+					return fmt.Errorf("error during linting: %w", err)
+				}
+				return nil
+			})
+		}
+
 		err := wg.Wait()
 		if err != nil {
 			failures <- NewInternalFailure(err.Error())
@@ -158,12 +164,14 @@ func (l *Linter) Lint(packages [][]string, ruleSet []Rule, config Config) (<-cha
 	return failures, nil
 }
 
-func (l *Linter) lintPackage(filenames []string, gover *goversion.Version, exports *moduleExports, ruleSet []Rule, config Config, failures chan Failure) error {
+func (l *Linter) lintPackage(filenames []string, gover *goversion.Version, exportData *moduleExports, ruleSet []Rule, config Config, failures chan Failure) error {
 	if len(filenames) == 0 {
 		return nil
 	}
 
-	fset := token.NewFileSet()
+	pkgImporter := exportData.acquireImporter()
+	defer exportData.releaseImporter(pkgImporter)
+	fset := pkgImporter.fset
 	parsePkg := &Package{fset: fset}
 	pkgsByName := map[string]*Package{}
 	pkgs := []*Package{}
@@ -204,11 +212,11 @@ func (l *Linter) lintPackage(filenames []string, gover *goversion.Version, expor
 		pkg, ok := pkgsByName[pkgName]
 		if !ok {
 			pkg = &Package{
-				fset:      fset,
-				files:     map[string]*File{},
-				goVersion: gover,
-				logger:    l.logger,
-				exports:   exports,
+				fset:        fset,
+				files:       map[string]*File{},
+				goVersion:   gover,
+				logger:      l.logger,
+				pkgImporter: pkgImporter,
 			}
 			pkgsByName[pkgName] = pkg
 			pkgs = append(pkgs, pkg)

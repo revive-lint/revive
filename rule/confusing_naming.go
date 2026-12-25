@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"strings"
 	"sync"
+	"weak"
 
 	"github.com/mgechev/revive/internal/astutils"
 	"github.com/mgechev/revive/lint"
@@ -12,17 +13,18 @@ import (
 
 type referenceMethod struct {
 	fileName string
-	id       *ast.Ident
+	name     string
 }
 
 type pkgMethods struct {
-	pkg     *lint.Package
 	methods map[string]map[string]*referenceMethod
 	mu      *sync.Mutex
 }
 
+// packages holds the methods seen in each package.
+// The rule outlives the packages, thus the keys are weak pointers that do not keep them in memory.
 type packages struct {
-	pkgs []pkgMethods
+	pkgs map[weak.Pointer[lint.Package]]pkgMethods
 	mu   sync.Mutex
 }
 
@@ -30,14 +32,16 @@ func (ps *packages) methodNames(lp *lint.Package) pkgMethods {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
-	for _, pkg := range ps.pkgs {
-		if pkg.pkg == lp {
-			return pkg
-		}
+	key := weak.Make(lp)
+	if pkgm, ok := ps.pkgs[key]; ok {
+		return pkgm
 	}
 
-	pkgm := pkgMethods{pkg: lp, methods: map[string]map[string]*referenceMethod{}, mu: &sync.Mutex{}}
-	ps.pkgs = append(ps.pkgs, pkgm)
+	if ps.pkgs == nil {
+		ps.pkgs = map[weak.Pointer[lint.Package]]pkgMethods{}
+	}
+	pkgm := pkgMethods{methods: map[string]map[string]*referenceMethod{}, mu: &sync.Mutex{}}
+	ps.pkgs[key] = pkgm
 
 	return pkgm
 }
@@ -101,7 +105,7 @@ func checkMethodName(holder string, id *ast.Ident, w *lintConfusingNames) {
 				fileName = refMethod.fileName
 			}
 			w.onFailure(lint.Failure{
-				Failure:    fmt.Sprintf("Method '%s' differs only by capitalization to %s '%s' in %s", id.Name, kind, refMethod.id.Name, fileName),
+				Failure:    fmt.Sprintf("Method '%s' differs only by capitalization to %s '%s' in %s", id.Name, kind, refMethod.name, fileName),
 				Confidence: 1,
 				Node:       id,
 				Category:   lint.FailureCategoryNaming,
@@ -114,7 +118,7 @@ func checkMethodName(holder string, id *ast.Ident, w *lintConfusingNames) {
 	}
 
 	// update the block list
-	pkgm.methods[holder][name] = &referenceMethod{fileName: w.fileName, id: id}
+	pkgm.methods[holder][name] = &referenceMethod{fileName: w.fileName, name: id.Name}
 }
 
 type lintConfusingNames struct {

@@ -3,6 +3,8 @@ package lint
 import (
 	"errors"
 	"fmt"
+	"go/importer"
+	"go/token"
 	"go/types"
 	"io"
 	"os"
@@ -54,6 +56,42 @@ type moduleExports struct {
 	fallback singleflight.Group
 	mu       sync.RWMutex
 	exports  map[string]exportResult
+
+	idleMu sync.Mutex
+	idle   []*packageImporter
+}
+
+// packageImporter keeps the packages it imported, to reuse them for the next linted package.
+// It must serve one linted package at a time: go/types in Go 1.27 has a data race
+// when concurrent type checks share imported generic instances.
+type packageImporter struct {
+	types.Importer
+
+	// fset is shared by the linted packages and their imports,
+	// so that positions of local and imported objects never collide.
+	fset *token.FileSet
+}
+
+// acquireImporter returns an importer for the exclusive use of the caller until it is released.
+func (m *moduleExports) acquireImporter() *packageImporter {
+	m.idleMu.Lock()
+	defer m.idleMu.Unlock()
+	if last := len(m.idle) - 1; last >= 0 {
+		i := m.idle[last]
+		m.idle = m.idle[:last]
+		return i
+	}
+	fset := token.NewFileSet()
+	return &packageImporter{
+		Importer: exportImporter{importer.ForCompiler(fset, "gc", m.lookup)},
+		fset:     fset,
+	}
+}
+
+func (m *moduleExports) releaseImporter(i *packageImporter) {
+	m.idleMu.Lock()
+	defer m.idleMu.Unlock()
+	m.idle = append(m.idle, i)
 }
 
 type exportResult struct {
