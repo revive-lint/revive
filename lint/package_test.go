@@ -1,6 +1,7 @@
 package lint_test
 
 import (
+	"fmt"
 	"go/ast"
 	"os"
 	"path/filepath"
@@ -147,6 +148,54 @@ var (
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got types %q, want %q", got, want)
+	}
+}
+
+func TestPackage_TypeCheckSharedImports(t *testing.T) {
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOWORK", "off")
+
+	// Every package imports either "direct", which exposes types of "base", or "base" itself.
+	// So "base" is imported both indirectly and directly, in any order.
+	rootDir := t.TempDir()
+	files := map[string]string{
+		"go.mod":           "module example.com/m\n\ngo 1.21\n",
+		"base/base.go":     "package base\ntype T struct{ Next *T }\nfunc (T) Get() G[int] { return G[int]{} }\ntype G[E any] struct{ V E }\n",
+		"direct/direct.go": "package direct\nimport \"example.com/m/base\"\nfunc New() base.T { return base.T{} }\n",
+	}
+	pkgs := make([][]string, 0, 40)
+	for i := range 40 {
+		name := fmt.Sprintf("p%d/p.go", i)
+		files[name] = "package p\nimport \"example.com/m/direct\"\nvar X = direct.New().Next.Get()\n"
+		if i%2 == 0 {
+			files[name] = "package p\nimport \"example.com/m/base\"\nvar X = base.T{}.Next.Get()\n"
+		}
+		pkgs = append(pkgs, []string{filepath.Join(rootDir, name)})
+	}
+	for name, content := range files {
+		path := filepath.Join(rootDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	l := lint.New(os.ReadFile, 0)
+	failures, err := l.Lint(pkgs, []lint.Rule{&varTypesRule{}}, lint.Config{})
+	if err != nil {
+		t.Fatal("unexpected error from linting:", err)
+	}
+	got := 0
+	for failure := range failures {
+		got++
+		if want := "example.com/m/base.G[int]"; failure.Failure != want {
+			t.Errorf("got type %q, want %q", failure.Failure, want)
+		}
+	}
+	if got != len(pkgs) {
+		t.Errorf("got %d types, want %d", got, len(pkgs))
 	}
 }
 
