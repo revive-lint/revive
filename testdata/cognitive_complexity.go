@@ -304,3 +304,131 @@ func chainedIfElse(a, b, c, d bool) { // MATCH /function chainedIfElse has cogni
 		qux()
 	}
 }
+
+// Test function literals: they increment the nesting level but not the complexity
+func nestedFuncLit(tests []func() bool) { // MATCH /function nestedFuncLit has cognitive complexity 4 (> max enabled 0)/
+	for _, tt := range tests { // +1
+		t.Run("", func() { // nesting only
+			if tt() { // +1 +2(nesting)
+			}
+		})
+	}
+}
+
+// Test function literals in the header of a statement: the header is not nested in the statement
+func funcLitInIfInit() error { // MATCH /function funcLitInIfInit has cognitive complexity 6 (> max enabled 0)/
+	if err := db.View(func() error {
+		for { // +1 +1(nesting)
+			if a { // +1 +2(nesting)
+				return nil
+			}
+		}
+	}); err != nil { // +1
+		return err
+	}
+	return nil
+}
+
+func funcLitInIfCond(xs []int) { // MATCH /function funcLitInIfCond has cognitive complexity 5 (> max enabled 0)/
+	if len(xs) == 0 || slices.ContainsFunc(xs, func(x int) bool { // +1, +1 for ||
+		if x > 0 { // +1 +1(nesting)
+			return true
+		}
+		return x < -10 && x > -20 // +1
+	}) {
+		return
+	}
+}
+
+func funcLitInElseIf() { // MATCH /function funcLitInElseIf has cognitive complexity 4 (> max enabled 0)/
+	if a { // +1
+	} else if err := try(func() { // +1
+		if b { // +1 +1(nesting)
+		}
+	}); err != nil {
+	}
+}
+
+func funcLitInFor() { // MATCH /function funcLitInFor has cognitive complexity 8 (> max enabled 0)/
+	for i := first(func() {
+		if a { // +1 +1(nesting)
+		}
+	}); i < 10; i = next(func() { // +1
+		if a { // +1 +1(nesting)
+		}
+	}) {
+		if a { // +1 +1(nesting)
+			break
+		}
+	}
+	for range 10 { // +1
+	}
+}
+
+func funcLitInRange(xs []int) { // MATCH /function funcLitInRange has cognitive complexity 3 (> max enabled 0)/
+	for range filter(xs, func(x int) bool { // +1
+		if x > 0 { // +1 +1(nesting)
+			return true
+		}
+		return false
+	}) {
+	}
+}
+
+func funcLitInSwitch() { // MATCH /function funcLitInSwitch has cognitive complexity 5 (> max enabled 0)/
+	switch x := first(func() { // +1
+		if a { // +1 +1(nesting)
+		}
+	}); try(func() {
+		if a { // +1 +1(nesting)
+		}
+	}) {
+	case x:
+	}
+}
+
+func funcLitInTypeSwitch() { // MATCH /function funcLitInTypeSwitch has cognitive complexity 5 (> max enabled 0)/
+	switch x := first(func() { // +1
+		if a { // +1 +1(nesting)
+		}
+	}); y := try(func() {
+		if a { // +1 +1(nesting)
+		}
+	}).(type) {
+	case int:
+	}
+}
+
+// Test bool operators in the header of a statement
+func boolOpInHeader(a, b, c bool) { // MATCH /function boolOpInHeader has cognitive complexity 4 (> max enabled 0)/
+	if x := a && b; x { // +1, +1 for &&
+	}
+	switch a || b || c { // +1, +1 for ||
+	}
+}
+
+// Test recursive calls in expressions and headers
+func fib(n int) int { // MATCH /function fib has cognitive complexity 3 (> max enabled 0)/
+	if n < 2 { // +1
+		return n
+	}
+	return fib(n-1) + fib(n-2) // +2
+}
+
+func visit(n *Tree) error { // MATCH /function visit has cognitive complexity 4 (> max enabled 0)/
+	for _, c := range n.Children { // +1
+		if err := visit(c); err != nil { // +1(recursion), +1 +1(nesting)
+			return err
+		}
+	}
+	return nil
+}
+
+// A method calling a function with the same name is not recursive
+func (q *queue) len() int {
+	return len(q.elts) - q.pos
+}
+
+func (q *queue) close() {
+	close(q.ch)
+}
