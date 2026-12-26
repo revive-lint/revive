@@ -2,11 +2,13 @@ package test_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -117,54 +119,44 @@ func assertFailures(tb testing.TB, filePath string, rules []lint.Rule, config li
 	var reportedFailures []simplifiedFailure
 
 	for _, in := range ins {
-		ok := false
+		matchedIdx := -1
+		var matchedMismatches []string
 		for i, p := range failures {
-			if p.Position.Start.Line != in.Line {
+			if p.Position.Start.Line != in.Line || (in.Match != nil && *in.Match != p.Failure) {
 				continue
 			}
 
-			if in.Match == p.Failure {
-				// check replacement if we are expecting one
-				if in.Replacement != "" {
-					// ignore any inline comments, since that would be recursive
-					r := p.ReplacementLine
-					if i := strings.Index(r, " //"); i >= 0 {
-						r = r[:i]
-					}
-					if r != in.Replacement {
-						reportedFailures = append(reportedFailures, simplifiedFailure{
-							File:    filePath,
-							Line:    in.Line,
-							Failure: fmt.Sprintf("Replacement: got %q, want %q", r, in.Replacement),
-						})
-					}
-				}
-
-				if in.Confidence > 0 {
-					if in.Confidence != p.Confidence {
-						reportedFailures = append(reportedFailures, simplifiedFailure{
-							File:    filePath,
-							Line:    in.Line,
-							Failure: fmt.Sprintf("Confidence: got %f, want %f", p.Confidence, in.Confidence),
-						})
-					}
-				}
-
-				// remove this problem from ps
-				copy(failures[i:], failures[i+1:])
-				failures = failures[:len(failures)-1]
-
-				ok = true
+			mismatches := checkInstructionProperties(in, p)
+			if len(mismatches) == 0 {
+				matchedIdx = i
+				matchedMismatches = nil
 				break
 			}
+			if matchedIdx == -1 || len(mismatches) < len(matchedMismatches) {
+				matchedIdx = i
+				matchedMismatches = mismatches
+			}
 		}
-		if !ok {
+
+		if matchedIdx == -1 {
 			reportedFailures = append(reportedFailures, simplifiedFailure{
 				File:    filePath,
 				Line:    in.Line,
-				Failure: "want: " + in.Match,
+				Failure: formatWantedFailure(in),
+			})
+			continue
+		}
+
+		for _, mismatch := range matchedMismatches {
+			reportedFailures = append(reportedFailures, simplifiedFailure{
+				File:    filePath,
+				Line:    in.Line,
+				Failure: mismatch,
 			})
 		}
+
+		// remove this problem from failures
+		failures = slices.Delete(failures, matchedIdx, matchedIdx+1)
 	}
 
 	for _, p := range failures {
@@ -206,20 +198,90 @@ func assertFailures(tb testing.TB, filePath string, rules []lint.Rule, config li
 	}
 }
 
-type instruction struct {
-	Line        int     // the line number this applies to
-	Match       string  // which pattern to match
-	Replacement string  // what the suggested replacement line should be
-	RuleName    string  // what rule we use
-	Category    string  // which category
-	Confidence  float64 // confidence level
+func checkInstructionProperties(in instruction, p lint.Failure) []string {
+	var mismatches []string
+	checkField(&mismatches, "Failure", p.Failure, in.Failure)
+	checkField(&mismatches, "RuleName", p.RuleName, in.RuleName)
+	checkField(&mismatches, "Category", p.Category, in.Category)
+	if in.Replacement != nil {
+		// ignore any inline comments, since that would be recursive
+		r, _, _ := strings.Cut(p.ReplacementLine, " //")
+		checkField(&mismatches, "Replacement", r, in.Replacement)
+	}
+	checkField(&mismatches, "Confidence", p.Confidence, in.Confidence)
+	if in.Position != nil {
+		checkPosition(&mismatches, "Position.Start", p.Position.Start, in.Position.Start)
+		checkPosition(&mismatches, "Position.End", p.Position.End, in.Position.End)
+	}
+	return mismatches
 }
 
-// JSONInstruction structure used when we parse json object instead of classic MATCH string.
-type JSONInstruction struct {
-	Match      string  `json:"MATCH"`
-	Category   string  `json:"Category"`
-	Confidence float64 `json:"Confidence"`
+func checkPosition(mismatches *[]string, prefix string, got token.Position, want *jsonPosition) {
+	if want == nil {
+		return
+	}
+	checkField(mismatches, prefix+".Filename", got.Filename, want.Filename)
+	checkField(mismatches, prefix+".Offset", got.Offset, want.Offset)
+	checkField(mismatches, prefix+".Line", got.Line, want.Line)
+	checkField(mismatches, prefix+".Column", got.Column, want.Column)
+}
+
+func checkField[T comparable](mismatches *[]string, name string, got T, want *T) {
+	if want == nil || got == *want {
+		return
+	}
+	switch g := any(got).(type) {
+	case string, lint.FailureCategory:
+		*mismatches = append(*mismatches, fmt.Sprintf("%s: got %q, want %q", name, g, any(*want)))
+	case float64:
+		*mismatches = append(*mismatches, fmt.Sprintf("%s: got %f, want %f", name, g, any(*want)))
+	default:
+		*mismatches = append(*mismatches, fmt.Sprintf("%s: got %v, want %v", name, g, any(*want)))
+	}
+}
+
+func formatWantedFailure(in instruction) string {
+	if in.Match != nil {
+		return "want: " + *in.Match
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		return fmt.Sprintf("want: %+v", in)
+	}
+	return "want: " + string(b)
+}
+
+type jsonPosition struct {
+	Filename *string `json:"Filename,omitempty"`
+	Offset   *int    `json:"Offset,omitempty"`
+	Line     *int    `json:"Line,omitempty"`
+	Column   *int    `json:"Column,omitempty"`
+}
+
+func (p *jsonPosition) isEmpty() bool {
+	return p == nil || *p == (jsonPosition{})
+}
+
+type jsonFailurePosition struct {
+	Start *jsonPosition `json:"Start,omitempty"`
+	End   *jsonPosition `json:"End,omitempty"`
+}
+
+type instruction struct {
+	Line        int                   `json:"-"`                         // the line number this applies to
+	Match       *string               `json:"MATCH,omitempty"`           // optional expected failure message to match
+	Failure     *string               `json:"Failure,omitempty"`         // optional explicit failure message check when MATCH is also set
+	Replacement *string               `json:"ReplacementLine,omitempty"` // what the suggested replacement line should be
+	RuleName    *string               `json:"RuleName,omitempty"`        // what rule we use
+	Category    *lint.FailureCategory `json:"Category,omitempty"`        // which category
+	Confidence  *float64              `json:"Confidence,omitempty"`      // confidence level
+	Position    *jsonFailurePosition  `json:"Position,omitempty"`        // expected failure position bounds
+}
+
+func (in instruction) hasProperties() bool {
+	return in.Match != nil || in.Failure != nil || in.Replacement != nil ||
+		in.RuleName != nil || in.Category != nil || in.Confidence != nil ||
+		(in.Position != nil && (!in.Position.Start.isEmpty() || !in.Position.End.isEmpty()))
 }
 
 // parseInstructions parses instructions from the comments in a Go source file.
@@ -267,13 +329,13 @@ func parseInstructions(tb testing.TB, filename string, src []byte) []instruction
 						tb.Fatalf("Bad match line number %q at %v:%d: %v", lns, filename, ln, err)
 					}
 				}
-				var repl string
+				var repl *string
 				if r, ok := extractReplacement(line); ok {
-					repl = r
+					repl = &r
 				}
 				ins = append(ins, instruction{
 					Line:        matchLine,
-					Match:       match,
+					Match:       &match,
 					Replacement: repl,
 				})
 			}
@@ -283,17 +345,30 @@ func parseInstructions(tb testing.TB, filename string, src []byte) []instruction
 }
 
 func extractInstructionFromJSON(line string, lineNumber int) (instruction, error) {
-	// Use the json.Unmarshal function to parse the JSON into the struct
-	var jsonInst JSONInstruction
-	if err := json.Unmarshal([]byte(line), &jsonInst); err != nil {
+	var ins instruction
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ins); err != nil {
 		return instruction{}, fmt.Errorf("parsing json instruction: %w", err)
 	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return instruction{}, errors.New("parsing json instruction: unexpected trailing data")
+		}
+		return instruction{}, fmt.Errorf("parsing json instruction: %w", err)
+	}
+	if !ins.hasProperties() {
+		return instruction{}, errors.New("parsing json instruction: at least one property must be specified")
+	}
 
-	ins := instruction{
-		Match:      jsonInst.Match,
-		Confidence: jsonInst.Confidence,
-		Category:   jsonInst.Category,
-		Line:       lineNumber,
+	if ins.Match == nil && ins.Failure != nil {
+		ins.Match, ins.Failure = ins.Failure, nil
+	}
+
+	ins.Line = lineNumber
+	if ins.Position != nil && ins.Position.Start != nil && ins.Position.Start.Line != nil {
+		ins.Line = *ins.Position.Start.Line
 	}
 	return ins, nil
 }
