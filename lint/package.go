@@ -27,6 +27,7 @@ type Package struct {
 	files     map[string]*File
 	goVersion *goversion.Version
 	exports   *moduleExports
+	imp       types.Importer
 	typesPkg  *types.Package
 	typesInfo *types.Info
 	// sortable is the set of types in the package that implement sort.Interface.
@@ -170,6 +171,9 @@ func (p *Package) TypeCheck() error {
 }
 
 func (p *Package) importer() types.Importer {
+	if p.imp != nil {
+		return p.imp
+	}
 	if p.exports == nil {
 		return importer.Default()
 	}

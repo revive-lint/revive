@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/token"
+	"go/types"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ type Linter struct {
 	reader         ReadFile
 	fileReadTokens chan struct{}
 	logger         *slog.Logger
+	importer       types.Importer
 }
 
 // New creates a new Linter.
@@ -47,6 +49,12 @@ func (l *Linter) SetLogger(logger *slog.Logger) {
 	if logger != nil {
 		l.logger = logger
 	}
+}
+
+// WithImporter returns a copy of the Linter that resolves imports with the given importer.
+func (l *Linter) WithImporter(imp types.Importer) *Linter {
+	l.importer = imp
+	return l
 }
 
 func (l *Linter) readFile(path string) ([]byte, error) {
@@ -127,9 +135,13 @@ func (l *Linter) Lint(packages [][]string, ruleSet []Rule, config Config) (<-cha
 		ruleSet = timedRules(ruleSet, ruleTimings)
 	}
 
-	resolvers, err := newExportResolvers(packages)
-	if err != nil {
-		return nil, err
+	resolvers := make([]*moduleExports, len(packages))
+	if l.importer == nil {
+		var err error
+		resolvers, err = newExportResolvers(packages)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	doneLint := timing.Track(l.logger, "lint")
@@ -209,6 +221,7 @@ func (l *Linter) lintPackage(filenames []string, gover *goversion.Version, expor
 				goVersion: gover,
 				logger:    l.logger,
 				exports:   exports,
+				imp:       l.importer,
 			}
 			pkgsByName[pkgName] = pkg
 			pkgs = append(pkgs, pkg)
