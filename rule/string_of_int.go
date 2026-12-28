@@ -82,15 +82,69 @@ func (w *lintStringInt) isIntExpression(es []ast.Expr) bool {
 		return false
 	}
 
-	ut, _ := t.Underlying().(*types.Basic)
-	if ut == nil || ut.Info()&types.IsInteger == 0 {
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return isIntBasic(u)
+	case *types.Interface:
+		// the underlying type of a type parameter is its constraint
+		return isIntConstraint(u)
+	}
+
+	return false
+}
+
+// isIntBasic reports whether b is an integer type that yields a rune, rather
+// than a string of digits, when converted to string.
+func isIntBasic(b *types.Basic) bool {
+	if b.Info()&types.IsInteger == 0 {
 		return false
 	}
 
-	switch ut.Kind() {
+	switch b.Kind() {
 	case types.Byte, types.Rune, types.UntypedRune:
 		return false
 	}
 
 	return true
+}
+
+// isIntConstraint reports whether the type set of a type parameter constraint
+// holds only integer types that yield a rune when converted to string. A
+// constraint that allows any other type is left alone, since the conversion may
+// be the intended one for those types.
+func isIntConstraint(iface *types.Interface) bool {
+	if iface == nil || iface.NumMethods() != 0 {
+		return false
+	}
+
+	terms := 0
+	for i := range iface.NumEmbeddeds() {
+		if union, ok := iface.EmbeddedType(i).(*types.Union); ok {
+			for j := range union.Len() {
+				if !isIntType(union.Term(j).Type()) {
+					return false
+				}
+
+				terms++
+			}
+
+			continue
+		}
+
+		// a constraint that is a single type, such as [T int] or [T MyInt]
+		if !isIntType(iface.EmbeddedType(i)) {
+			return false
+		}
+
+		terms++
+	}
+
+	return terms > 0
+}
+
+// isIntType reports whether t is an integer type that yields a rune when
+// converted to string.
+func isIntType(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && isIntBasic(b)
 }
