@@ -18,8 +18,9 @@ type RedundantBuildTagRule struct{}
 // Apply triggers on three kinds of redundant build tags:
 //   - a `// +build` tag found after a `//go:build` tag, since `//go:build` comments are automatically added by gofmt
 //     when Go 1.17+ is used;
-//   - a `//go:build go1.X` version constraint that is already guaranteed by the go version in go.mod
-//     (Go 1.21+, where the go directive is a hard requirement);
+//   - a `//go:build` constraint whose `go1.X` version tags are already decided by the go version in go.mod
+//     (Go 1.21+, where the go directive is a hard requirement), making the constraint redundant, reducible,
+//     or never satisfied (e.g. `//go:build !go1.20` when go.mod requires Go 1.21);
 //   - a `//go:build` constraint that is already implied by the GOOS/GOARCH suffix of the file name,
 //     e.g. `//go:build windows` in a file named `example_windows.go`.
 //
@@ -61,13 +62,25 @@ func (*RedundantBuildTagRule) Apply(file *lint.File, _ lint.Arguments) []lint.Fa
 			continue // not a well-formed build constraint, nothing to say about it
 		}
 
-		if tag, ok := expr.(*constraint.TagExpr); ok && goVersionSatisfied(tag.Tag) {
-			return []lint.Failure{{
-				Category:   lint.FailureCategoryStyle,
-				Confidence: 1,
-				Node:       comment,
-				Failure:    fmt.Sprintf("The build tag %q is redundant for Go %s and can be removed", comment.Text, strings.TrimPrefix(goVersion, "go")),
-			}}
+		// Partially evaluate the constraint against the version tags the go directive in go.mod
+		// already satisfies. A fully determined constraint is either always true, hence redundant,
+		// or always false, hence the file is never built; neither depends on the file name.
+		var versionSimplified constraint.Expr
+		if goVersion != "" {
+			simplified, value := simplifyConstraint(expr, goVersionSatisfied)
+			if simplified == nil {
+				failure := fmt.Sprintf("The build tag %q is redundant for Go %s and can be removed", comment.Text, strings.TrimPrefix(goVersion, "go"))
+				if !value {
+					failure = fmt.Sprintf("The build tag %q is never satisfied for Go %s, so the file is never built", comment.Text, strings.TrimPrefix(goVersion, "go"))
+				}
+				return []lint.Failure{{
+					Category:   lint.FailureCategoryStyle,
+					Confidence: 1,
+					Node:       comment,
+					Failure:    failure,
+				}}
+			}
+			versionSimplified = simplified
 		}
 
 		if msg, ok := redundantFileNameConstraint(expr, comment.Text, fileName, fileNameTags, goVersionSatisfied); ok {
@@ -76,6 +89,18 @@ func (*RedundantBuildTagRule) Apply(file *lint.File, _ lint.Arguments) []lint.Fa
 				Confidence: 1,
 				Node:       comment,
 				Failure:    msg,
+			}}
+		}
+
+		// The file name implies nothing, but satisfied version tags can still be dropped
+		// from a compound constraint, e.g. `//go:build go1.20 && linux` reduces to `//go:build linux`.
+		if versionSimplified != nil && versionSimplified != expr {
+			return []lint.Failure{{
+				Category:   lint.FailureCategoryStyle,
+				Confidence: 1,
+				Node:       comment,
+				Failure: fmt.Sprintf("The build tag %q is partly redundant for Go %s and can be reduced to %q",
+					comment.Text, strings.TrimPrefix(goVersion, "go"), "//go:build "+versionSimplified.String()),
 			}}
 		}
 	}
