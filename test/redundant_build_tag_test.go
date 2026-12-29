@@ -25,6 +25,13 @@ func TestRedundantBuildTagRuleGo121(t *testing.T) {
 		"go1.21/redundant_build_tag_go120",
 		"go1.21/redundant_build_tag_go122",
 		"go1.21/redundant_build_tag_version_linux",
+		"go1.21/redundant_build_tag_compound",
+		"go1.21/redundant_build_tag_or",
+		"go1.21/redundant_build_tag_not",
+		"go1.21/redundant_build_tag_not_or",
+		"go1.21/redundant_build_tag_not_and",
+		"go1.21/redundant_build_tag_not_go122",
+		"go1.21/redundant_build_tag_and_go122",
 	} {
 		t.Run(fixture, func(t *testing.T) {
 			testRule(t, fixture, &rule.RedundantBuildTagRule{}, &lint.RuleConfig{})

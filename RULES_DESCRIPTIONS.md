@@ -2095,6 +2095,8 @@ _Description_: This rule warns about redundant [build tag comments](https://pkg.
 It detects unnecessary `// +build` comments when `//go:build` is present.
 `gofmt` in Go 1.17+ automatically adds the `//go:build` constraint, making the `// +build` comment unnecessary.
 Also, the rule spots redundant build tags `//go:build go1.X` when the package's Go language version is greater than or equal to `go1.X`.
+Compound constraints are reduced the same way (e.g. `//go:build go1.20 && linux` reduces to `//go:build linux` when the module requires Go 1.21),
+and a constraint the Go version makes unsatisfiable (e.g. `//go:build !go1.20`) is reported as never satisfied.
 Finally, it spots `//go:build` constraints that are already implied by the `GOOS`/`GOARCH` suffix of the file name,
 e.g. `//go:build windows` in a file named `example_windows.go`.
 
