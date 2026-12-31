@@ -100,3 +100,61 @@ func UselessBreaks() {
 	case 3:
 	}
 }
+
+func NestedUselessBreaks(ch chan int) {
+	switch {
+	case true:
+		switch {
+		default:
+			break // MATCH /useless break in case clause/
+		}
+	default:
+		select {
+		default:
+			break // MATCH /useless break in case clause/
+		}
+	}
+
+	select {
+	default:
+		switch {
+		case true:
+			if true {
+				break
+			}
+			break // MATCH /useless break in case clause/
+		}
+
+		for {
+			select {
+			default:
+				break // MATCH /useless break in case clause (WARN: this break statement affects this switch or select statement and not the loop enclosing it)/
+			}
+		}
+	}
+
+	for {
+		for {
+			break
+		}
+		switch {
+		default:
+			break // MATCH /useless break in case clause (WARN: this break statement affects this switch or select statement and not the loop enclosing it)/
+		}
+	}
+
+	for range ch {
+		for range ch {
+			break
+		}
+		select {
+		default:
+			break // MATCH /useless break in case clause (WARN: this break statement affects this switch or select statement and not the loop enclosing it)/
+		}
+	}
+
+	switch {
+	default:
+		break // MATCH /useless break in case clause/
+	}
+}
