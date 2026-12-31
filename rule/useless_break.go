@@ -37,23 +37,24 @@ type lintUselessBreak struct {
 func (w *lintUselessBreak) Visit(node ast.Node) ast.Visitor {
 	switch v := node.(type) {
 	case *ast.ForStmt:
-		w.inLoopBody = true
-		ast.Walk(w, v.Body)
-		w.inLoopBody = false
+		w.visitLoopBody(v.Body)
 		return nil
 	case *ast.RangeStmt:
-		w.inLoopBody = true
-		ast.Walk(w, v.Body)
-		w.inLoopBody = false
+		w.visitLoopBody(v.Body)
 		return nil
 	case *ast.CommClause:
 		w.inspectCaseStatement(v.Body)
-		return nil
 	case *ast.CaseClause:
 		w.inspectCaseStatement(v.Body)
-		return nil
 	}
 	return w
+}
+
+func (w *lintUselessBreak) visitLoopBody(body *ast.BlockStmt) {
+	prev := w.inLoopBody
+	w.inLoopBody = true
+	ast.Walk(w, body)
+	w.inLoopBody = prev
 }
 
 func (w *lintUselessBreak) inspectCaseStatement(body []ast.Stmt) {
