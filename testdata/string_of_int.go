@@ -28,3 +28,31 @@ func StringTest() {
 	_ = string(n[1]) // MATCH /dubious conversion of an integer into a string, use strconv.Itoa/
 	_ = string(o.x)  // MATCH /dubious conversion of an integer into a string, use strconv.Itoa/
 }
+
+func genericIntString[T ~int](v T) string {
+	return string(v) // MATCH /dubious conversion of an integer into a string, use strconv.Itoa/
+}
+
+func genericIntConstraintString[T int](v T) string {
+	return string(v) // MATCH /dubious conversion of an integer into a string, use strconv.Itoa/
+}
+
+func genericNamedIntConstraintString[T C](v T) string {
+	return string(v) // MATCH /dubious conversion of an integer into a string, use strconv.Itoa/
+}
+
+func genericIntUnionString[T int | int64](v T) string {
+	return string(v) // MATCH /dubious conversion of an integer into a string, use strconv.Itoa/
+}
+
+func genericByteString[T ~byte](v T) string {
+	return string(v)
+}
+
+func genericRuneString[T ~rune](v T) string {
+	return string(v)
+}
+
+func genericStringString[T ~string](v T) string {
+	return string(v)
+}
